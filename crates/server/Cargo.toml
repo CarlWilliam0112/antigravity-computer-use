@@ -1,0 +1,35 @@
+[package]
+name = "acu-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Antigravity Windows Computer-Use MCP stdio server (`computer-use.exe`)."
+
+[lib]
+name = "acu_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "computer-use"
+path = "src/main.rs"
+
+[dependencies]
+acu-adapters = { workspace = true }
+acu-core = { workspace = true }
+acu-overlay = { workspace = true }
+acu-windows-desktop = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+image = { workspace = true }
+rand = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }

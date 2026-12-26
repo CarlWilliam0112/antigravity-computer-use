@@ -1,0 +1,38 @@
+[package]
+name = "acu-windows-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windows 11 desktop backend: Per-Monitor DPI V2, COM MTA UIA worker, capture, OCR, Set-of-Mark, and input isolation."
+
+[dependencies]
+acu-core = { workspace = true }
+async-trait = { workspace = true }
+image = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_Xps",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_Security",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Globalization",
+    "Storage_Streams",
+    "Foundation_Collections",
+] }

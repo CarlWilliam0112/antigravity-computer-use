@@ -1,0 +1,20 @@
+[package]
+name = "acu-test-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust Win32 GUI acceptance harness with real UIA controls, password field, and pure-canvas panel."
+
+[[bin]]
+name = "acu-test-app"
+path = "src/main.rs"
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_System_LibraryLoader",
+] }

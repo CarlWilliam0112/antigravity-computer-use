@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-label="Computer Use AI Cursor Logo">
+  <title>Computer Use (Windows)</title>
+  <defs>
+    <linearGradient id="cu-cursor-grad" x1="34" y1="28" x2="88" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="cu-badge-grad" x1="72" y1="80" x2="112" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle outer click ripple rings around cursor tip (stays inside 10% margin: [14..114]) -->
+  <circle cx="36" cy="30" r="15" stroke="#0EA5E9" stroke-width="2.5" stroke-opacity="0.38"/>
+  <circle cx="36" cy="30" r="9" stroke="#38BDF8" stroke-width="2.5" stroke-opacity="0.72"/>
+
+  <!-- Target bracket hints in top-right quadrant for desktop/window framing -->
+  <path d="M84 22 H102 C106.4 22 110 25.6 110 30 V46" stroke="#0284C7" stroke-width="4" stroke-linecap="round" stroke-opacity="0.55"/>
+  <path d="M22 86 V100 C22 104.4 25.6 108 30 108 H46" stroke="#0284C7" stroke-width="4" stroke-linecap="round" stroke-opacity="0.55"/>
+
+  <!-- High-contrast dark-outlined cyan-blue AI pointer arrow -->
+  <path
+    d="M36 30 L36 96 L53 79 L64 104 L75 99 L64 74 L88 74 Z"
+    fill="url(#cu-cursor-grad)"
+    stroke="#0B192C"
+    stroke-width="4.5"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+
+  <!-- Crisp inner specular edge for clarity on dark themes -->
+  <path
+    d="M40.5 39.5 L40.5 85.5 L53.5 72.5 L77.5 69.5 Z"
+    fill="#E0F2FE"
+    fill-opacity="0.22"
+  />
+
+  <!-- Rounded "AI" pill badge anchored at lower-right of cursor -->
+  <rect
+    x="70"
+    y="78"
+    width="42"
+    height="28"
+    rx="14"
+    fill="url(#cu-badge-grad)"
+    stroke="#38BDF8"
+    stroke-width="3"
+  />
+
+  <!-- Geometric vector glyphs for "AI" (font-independent rendering) -->
+  <path
+    d="M81 99 L86.5 85 L92 99 M83 94.5 H90"
+    stroke="#F8FAFC"
+    stroke-width="2.8"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M100 85 V99 M97.5 85 H102.5 M97.5 99 H102.5"
+    stroke="#38BDF8"
+    stroke-width="2.8"
+    stroke-linecap="round"
+  />
+</svg>
