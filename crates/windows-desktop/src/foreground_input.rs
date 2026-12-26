@@ -606,6 +606,46 @@ fn execute_foreground_input_sync(action: &ActionKind) -> Result<(), AcuError> {
             }
             outcome
         }
+        ActionKind::SetValue { text } => {
+            for unit in text.encode_utf16() {
+                check_no_intervention()?;
+                let inputs = [
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(0),
+                                wScan: unit,
+                                dwFlags: KEYEVENTF_UNICODE,
+                                time: 0,
+                                dwExtraInfo: ACU_INJECTED_EXTRA_INFO,
+                            },
+                        },
+                    },
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(0),
+                                wScan: unit,
+                                dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                time: 0,
+                                dwExtraInfo: ACU_INJECTED_EXTRA_INFO,
+                            },
+                        },
+                    },
+                ];
+                let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+                if sent != 2 {
+                    return Err(AcuError::new(
+                        ErrorCode::InternalError,
+                        "SendInput(unicode) was blocked (possibly by UIPI)",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(6));
+            }
+            Ok(())
+        }
         other => Err(AcuError::new(
             ErrorCode::InternalError,
             format!(

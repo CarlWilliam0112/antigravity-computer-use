@@ -193,7 +193,16 @@ pub fn verify_window_identity(identity: &WindowIdentity) -> Result<(), AcuError>
         ));
     }
     let live = extract_window_identity(hwnd)?;
-    if live != *identity {
+    // Allow <= 64 ticks (6.4 microseconds) tolerance on `process_creation_time_100ns`
+    // because JSON/JS-based MCP hosts serialize numbers as IEEE-754 f64 (53-bit precision),
+    // which can round the lowest 4 bits of 57-bit Windows FILETIME (~1.34e17).
+    let same_process = live.hwnd == identity.hwnd
+        && live.pid == identity.pid
+        && live
+            .process_creation_time_100ns
+            .abs_diff(identity.process_creation_time_100ns)
+            <= 64;
+    if !same_process {
         return Err(AcuError::new(
             ErrorCode::WindowIdentityMismatch,
             format!(

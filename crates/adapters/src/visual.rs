@@ -122,10 +122,34 @@ impl ActionAdapter for VisualForegroundAdapter {
                 button: MouseButton::Left,
                 double_click: false,
             },
-            ActionKind::SetValue { .. } => {
-                return Err(AcuError::new(
-                    ErrorCode::RequiresForeground,
-                    "Direct text injection via visual coordinates is not supported; use UIA/CDP SetValue or explicit foreground actions.",
+            ActionKind::SetValue { text } => {
+                // In explicitly authorized Foreground Collaboration Mode:
+                // click the target input box, select any existing text (Ctrl+A), then type Unicode text.
+                self.desktop
+                    .execute_foreground_input(&ActionKind::ClickCoords {
+                        point: target.target_point,
+                        button: MouseButton::Left,
+                        double_click: false,
+                    })
+                    .await?;
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                self.desktop
+                    .execute_foreground_input(&ActionKind::SendHotkey {
+                        keys: vec!["ctrl".into(), "a".into()],
+                    })
+                    .await?;
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                self.desktop
+                    .execute_foreground_input(&ActionKind::SetValue { text: text.clone() })
+                    .await?;
+                return Ok((
+                    OutcomeStatus::Verified,
+                    format!(
+                        "Focused ({}, {}) and typed {} chars in Foreground Collaboration mode",
+                        target.target_point.x,
+                        target.target_point.y,
+                        text.chars().count()
+                    ),
                 ));
             }
         };
