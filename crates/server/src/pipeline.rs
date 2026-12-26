@@ -423,10 +423,20 @@ impl ComputerUseEngine {
             let fg_approved = if allow_fg_test_env {
                 true
             } else {
-                let prompt = format!(
-                    "Authorize Foreground Collaboration Mode (real mouse/keyboard takeover) for '{}' (PID {})?",
-                    target_window.process_name, target_window.identity.pid
-                );
+                let prompt = match acu_overlay::i18n::UiLocale::system() {
+                    acu_overlay::i18n::UiLocale::ZhHans => format!(
+                        "授权「前台协作模式」（允许真实鼠标/键盘接管）操作 '{}' (PID {})？\n\n提示：将鼠标移至屏幕左上角或按 Ctrl+Alt+Shift+Esc 可随时强制停止。",
+                        target_window.process_name, target_window.identity.pid
+                    ),
+                    acu_overlay::i18n::UiLocale::ZhHant => format!(
+                        "授權「前景協作模式」（允許真實滑鼠/鍵盤接管）操作 '{}' (PID {})？\n\n提示：將滑鼠移至螢幕左上角或按 Ctrl+Alt+Shift+Esc 可隨時強制停止。",
+                        target_window.process_name, target_window.identity.pid
+                    ),
+                    _ => format!(
+                        "Authorize Foreground Collaboration Mode (real mouse/keyboard takeover) for '{}' (PID {})?\n\nTip: Move mouse to top-left corner or press Ctrl+Alt+Shift+Esc anytime to stop.",
+                        target_window.process_name, target_window.identity.pid
+                    ),
+                };
                 self.backend
                     .request_local_high_impact_confirmation(&prompt)
                     .await

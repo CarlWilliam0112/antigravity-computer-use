@@ -10,6 +10,7 @@
 use crate::animator::{CursorAnimator, ANIMATION_TICK_MS};
 use crate::dpi::{ensure_dpi_awareness_v2, enumerate_monitors};
 use crate::hotkey::{EmergencyHotkey, EMERGENCY_HOTKEY_ID};
+use crate::i18n::UiLocale;
 use crate::preview::BackgroundPreviewWindow;
 use crate::registry::global_registry;
 use crate::tray::{TrayController, WM_APP_TRAY};
@@ -343,19 +344,7 @@ impl GuiRuntime {
     }
 
     fn update_tray_tooltip(&self) {
-        let mode_str = match self.state.mode {
-            ControlMode::Independent => "Independent",
-            ControlMode::ForegroundCollaboration => "Foreground",
-            ControlMode::Isolation => "Isolation",
-        };
-        let tip = match self.state.phase {
-            CursorPhase::Idle => format!("Antigravity Computer-Use ({mode_str} | Idle)"),
-            CursorPhase::Paused => format!("Antigravity Computer-Use ({mode_str} | Paused)"),
-            CursorPhase::EmergencyStopped => {
-                "Antigravity Computer-Use (EMERGENCY STOPPED)".to_string()
-            }
-            _ => format!("Antigravity Computer-Use ({mode_str} | Active)"),
-        };
+        let tip = UiLocale::system().tray_tooltip(self.state.mode, self.state.phase);
         self.tray.update_tooltip(&tip);
     }
 
@@ -499,9 +488,10 @@ impl GuiRuntime {
         }
 
         self.update_tray_tooltip();
+        let locale = UiLocale::system();
         self.tray.show_notification(
-            "Antigravity AI Emergency Stop",
-            "All AI desktop control has been halted immediately.",
+            locale.balloon_emergency_title(),
+            &locale.banner_emergency_stopped(Some(source)),
             true,
         );
         self.render_frame(now);
@@ -664,9 +654,10 @@ fn run_gui_thread(
     let hotkey_status = hotkey.status();
 
     let tray = if config.enable_tray {
-        let t = TrayController::install(host_hwnd, "Antigravity Computer-Use (Independent | Idle)");
+        let locale = UiLocale::system();
+        let t = TrayController::install(host_hwnd, locale.tray_initial_tooltip());
         if let Some(ref conflict) = hotkey_status.1 {
-            t.show_notification("Emergency Stop Hotkey Conflict", conflict, true);
+            t.show_notification(locale.balloon_hotkey_conflict_title(), conflict, true);
         }
         t
     } else {

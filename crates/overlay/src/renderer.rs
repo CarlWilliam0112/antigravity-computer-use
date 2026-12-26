@@ -9,6 +9,8 @@
 //!   amber pause bars + banner, emergency stop badge, and docked API badge.
 
 use crate::animator::AnimationSample;
+use crate::font::{draw_system_text, measure_system_text};
+use crate::i18n::UiLocale;
 use acu_core::{
     ControlMode, CursorPhase, CursorVisibility, PhysicalPoint, PhysicalRect, VirtualCursorState,
 };
@@ -39,9 +41,14 @@ pub mod palette {
     pub const CYAN_BRIGHT: Rgba = Rgba::new(0x00, 0xD4, 0xFF, 0xFF); // #00D4FF
     pub const CYAN_MID: Rgba = Rgba::new(0x00, 0xB4, 0xD8, 0xFF); // #00B4D8
     pub const NAVY_OUTLINE: Rgba = Rgba::new(0x0B, 0x13, 0x2B, 0xFF); // #0B132B
-    pub const PILL_BG: Rgba = Rgba::new(0x0B, 0x13, 0x2B, 0xEB); // ~92% dark navy
-    pub const CARD_BG: Rgba = Rgba::new(0x0F, 0x17, 0x2A, 0xF0); // ~94% slate dark
-    pub const HEADER_BG: Rgba = Rgba::new(0x16, 0x24, 0x3E, 0xFA);
+    pub const MAC_FILL_TOP: Rgba = Rgba::new(0x11, 0x18, 0x27, 0xFF); // macOS obsidian top
+    pub const MAC_FILL_BOTTOM: Rgba = Rgba::new(0x1E, 0x29, 0x3B, 0xFF); // macOS slate bottom
+    pub const MAC_BORDER_WHITE: Rgba = Rgba::new(0xFF, 0xFF, 0xFF, 0xFF); // crisp macOS white rim
+    pub const MAC_SHADOW: Rgba = Rgba::new(0x00, 0x00, 0x00, 0xFF);
+    pub const MAC_ICON_BG: Rgba = Rgba::new(0x10, 0x18, 0x28, 0xFF);
+    pub const PILL_BG: Rgba = Rgba::new(0x0F, 0x17, 0x2A, 0xF2); // ~95% frosted dark glass
+    pub const CARD_BG: Rgba = Rgba::new(0x0F, 0x17, 0x2A, 0xF4); // ~96% slate dark
+    pub const HEADER_BG: Rgba = Rgba::new(0x18, 0x26, 0x40, 0xFA);
     pub const WHITE: Rgba = Rgba::new(0xF8, 0xFA, 0xFC, 0xFF);
     pub const GREEN_OK: Rgba = Rgba::new(0x22, 0xC5, 0x5E, 0xFF); // #22C55E
     pub const AMBER_WARN: Rgba = Rgba::new(0xF5, 0x9E, 0x0B, 0xFF); // #F59E0B
@@ -465,23 +472,61 @@ impl<'a> Surface<'a> {
         }
     }
 
-    /// Draw the signature anti-aliased cyan-blue AI pointer arrow with dark navy outline
-    /// and subtle glow, tip located at `(tip_x, tip_y)`, scaled cleanly by `dpi_scale`.
+    /// Measure crisp native Windows system UI text (falling back to built-in bitmap metrics if needed).
+    pub fn measure_ui_text(text: &str, font_px: i32, semibold: bool) -> (i32, i32) {
+        if let Some(dim) = measure_system_text(text, font_px, semibold) {
+            return dim;
+        }
+        let fallback_scale = (font_px / 9).max(1);
+        Self::measure_text(text, fallback_scale)
+    }
+
+    /// Draw crisp native Windows system UI text (falling back to built-in bitmap font if GDI is unavailable).
+    pub fn draw_ui_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        font_px: i32,
+        semibold: bool,
+        color: Rgba,
+    ) {
+        if draw_system_text(self, x, y, text, font_px, semibold, color) {
+            return;
+        }
+        let fallback_scale = (font_px / 9).max(1);
+        self.draw_text(x, y, text, fallback_scale, color);
+    }
+
+    /// Draw a sleek macOS-style AI pointer arrow:
+    /// - Authentic macOS narrow arrow silhouette with horizontal inner notch & angled tail stem
+    /// - Soft CoreGraphics-style drop shadow + luminous cyan AI outer aura
+    /// - Crisp pure-white macOS outer border (`#FFFFFF`) around an obsidian-slate interior fill
+    ///
+    /// Tip located at `(tip_x, tip_y)`, scaled cleanly by `dpi_scale` with smooth SDF AA.
     pub fn draw_ai_arrow(&mut self, tip_x: f32, tip_y: f32, dpi_scale: f32) {
-        // Canonical pointer polygon (tip at 0,0; ~24x30 logical px)
-        const BASE_POLY: [(f32, f32); 7] = [
+        self.draw_mac_ai_arrow(tip_x, tip_y, dpi_scale, palette::CYAN_BRIGHT);
+    }
+
+    /// macOS-style AI pointer arrow with customizable outer AI aura accent color.
+    pub fn draw_mac_ai_arrow(&mut self, tip_x: f32, tip_y: f32, dpi_scale: f32, aura_color: Rgba) {
+        // Authentic macOS pointer proportions (tip at 0,0; ~15x24.5 logical px)
+        const MAC_POLY: [(f32, f32); 7] = [
             (0.0, 0.0),
-            (0.0, 26.0),
-            (6.8, 20.2),
-            (11.2, 29.0),
-            (15.0, 27.2),
-            (10.6, 18.6),
-            (19.2, 18.6),
+            (0.0, 21.6),
+            (5.1, 16.5),
+            (8.6, 24.4),
+            (11.6, 23.0),
+            (8.1, 15.2),
+            (14.8, 15.2),
         ];
 
         let scale = dpi_scale.clamp(0.75, 3.0);
         let poly: [(f32, f32); 7] =
-            BASE_POLY.map(|(px, py)| (tip_x + px * scale, tip_y + py * scale));
+            MAC_POLY.map(|(px, py)| (tip_x + px * scale, tip_y + py * scale));
+        let shadow_dx = 1.4 * scale;
+        let shadow_dy = 2.2 * scale;
+        let shadow_poly: [(f32, f32); 7] = poly.map(|(px, py)| (px + shadow_dx, py + shadow_dy));
 
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
@@ -494,9 +539,10 @@ impl<'a> Surface<'a> {
             max_y = max_y.max(py);
         }
 
-        let outline_w = (2.0 * scale).max(1.6);
-        let glow_w = 4.2 * scale;
-        let pad = glow_w + 2.0;
+        let white_rim = (1.65 * scale).max(1.35);
+        let dark_hairline = white_rim + (0.65 * scale).max(0.55);
+        let aura_w = dark_hairline + 3.8 * scale;
+        let pad = aura_w + shadow_dy + 3.0;
 
         let bx0 = ((min_x - pad).floor() as i32).max(0);
         let bx1 = ((max_x + pad).ceil() as i32).min(self.width - 1);
@@ -508,38 +554,53 @@ impl<'a> Surface<'a> {
         for py_i in by0..=by1 {
             let py = py_i as f32 + 0.5;
             let grad_t = ((py - min_y) / poly_h).clamp(0.0, 1.0);
-            let fill_color = lerp_rgba(palette::CYAN_BRIGHT, palette::CYAN_MID, grad_t);
+            let fill_color = lerp_rgba(palette::MAC_FILL_TOP, palette::MAC_FILL_BOTTOM, grad_t);
 
             for px_i in bx0..=bx1 {
                 let px = px_i as f32 + 0.5;
                 let sd = polygon_signed_distance(px, py, &poly);
 
-                // Soft outer cyan halo glow
-                if sd > outline_w && sd < glow_w {
-                    let g = (1.0 - (sd - outline_w) / (glow_w - outline_w)).powi(2) * 0.32;
-                    self.blend_pixel(px_i, py_i, palette::CYAN_BRIGHT, g);
+                // 1. Soft macOS drop shadow behind cursor
+                if sd > white_rim * 0.5 {
+                    let s_sd = polygon_signed_distance(px, py, &shadow_poly) - white_rim;
+                    let shadow_blur = 3.2 * scale;
+                    if s_sd < shadow_blur {
+                        let st = (1.0 - (s_sd.max(0.0) / shadow_blur)).powi(2);
+                        self.blend_pixel(px_i, py_i, palette::MAC_SHADOW, st * 0.28);
+                    }
+                }
+
+                // 2. Subtle luminous AI aura around the white macOS rim
+                if sd > dark_hairline && sd < aura_w {
+                    let g = (1.0 - (sd - dark_hairline) / (aura_w - dark_hairline)).powi(2) * 0.38;
+                    self.blend_pixel(px_i, py_i, aura_color, g);
                     continue;
                 }
 
-                // Crisp dark navy outline (#0B132B)
-                if sd > 0.0 && sd <= outline_w + 0.8 {
-                    let outer_cov = (outline_w + 0.5 - sd).clamp(0.0, 1.0);
-                    self.blend_pixel(px_i, py_i, palette::NAVY_OUTLINE, outer_cov);
+                // 3. Crisp dark outer hairline (keeps white rim razor-sharp on bright white pages!)
+                if sd > white_rim && sd <= dark_hairline + 0.6 {
+                    let hairline_cov = (dark_hairline + 0.5 - sd).clamp(0.0, 1.0);
+                    self.blend_pixel(px_i, py_i, palette::NAVY_OUTLINE, hairline_cov * 0.72);
                 }
 
-                // Anti-aliased cyan gradient interior fill
+                // 4. Iconic pure-white macOS border rim
+                if sd > -0.5 && sd <= white_rim + 0.6 {
+                    let rim_cov = (white_rim + 0.5 - sd).clamp(0.0, 1.0);
+                    self.blend_pixel(px_i, py_i, palette::MAC_BORDER_WHITE, rim_cov);
+                }
+
+                // 5. Sleek obsidian macOS interior fill (with subtle cyan tint near tip)
                 if sd <= 0.6 {
                     let fill_cov = (0.5 - sd).clamp(0.0, 1.0);
-                    if fill_cov < 1.0 {
-                        self.blend_pixel(px_i, py_i, palette::NAVY_OUTLINE, 1.0 - fill_cov);
-                    }
-                    self.blend_pixel(px_i, py_i, fill_color, fill_cov);
+                    let tip_glow = (1.0 - grad_t).powi(3) * 0.14;
+                    let interior = lerp_rgba(fill_color, aura_color, tip_glow);
+                    self.blend_pixel(px_i, py_i, interior, fill_cov);
                 }
             }
         }
     }
 
-    /// Draw a compact rounded pill badge with crisp text.
+    /// Draw a sleek frosted dark-glass pill badge with crisp native Windows system UI text.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_pill_badge(
         &mut self,
@@ -551,20 +612,24 @@ impl<'a> Surface<'a> {
         border: Rgba,
         text_color: Rgba,
     ) -> PhysicalRect {
-        let font_scale = if dpi_scale >= 2.0 {
-            3
-        } else if dpi_scale >= 1.25 {
-            2
-        } else {
-            1
-        };
-        let pad_x = (8.0 * dpi_scale).round() as i32;
-        let pad_y = (4.0 * dpi_scale).round() as i32;
-        let (tw, th) = Self::measure_text(text, font_scale);
+        let s = dpi_scale.clamp(0.75, 3.0);
+        let font_px = (12.5 * s).round() as i32;
+        let pad_x = (9.0 * s).round() as i32;
+        let pad_y = (4.0 * s).round() as i32;
+        let (tw, th) = Self::measure_ui_text(text, font_px, true);
         let w = tw + pad_x * 2;
         let h = th + pad_y * 2;
-        let r = (h as f32) * 0.45;
+        let r = (h as f32) * 0.48;
 
+        // Soft drop shadow for high contrast over any light/dark app window
+        self.fill_rounded_rect(
+            x as f32 + 1.0 * s,
+            y as f32 + 2.0 * s,
+            w as f32,
+            h as f32,
+            r,
+            palette::MAC_SHADOW.with_alpha(72),
+        );
         self.fill_rounded_rect(x as f32, y as f32, w as f32, h as f32, r, bg);
         self.stroke_rounded_rect(
             x as f32,
@@ -572,11 +637,11 @@ impl<'a> Surface<'a> {
             w as f32,
             h as f32,
             r,
-            (1.5 * dpi_scale).max(1.2),
+            (1.35 * s).max(1.1),
             border,
             false,
         );
-        self.draw_text(x + pad_x, y + pad_y, text, font_scale, text_color);
+        self.draw_ui_text(x + pad_x, y + pad_y, text, font_px, true, text_color);
 
         PhysicalRect::from_xywh(x, y, w, h)
     }
@@ -888,13 +953,6 @@ pub fn render_monitor_overlay(
             }
         }
 
-        // 2b. Crisp cyan-blue AI pointer arrow
-        surface.draw_ai_arrow(lx, ly, scale);
-
-        // 2c. Compact rounded "AI" pill badge next to cursor
-        let pill_x = (lx + 18.0 * scale).round() as i32;
-        let pill_y = (ly + 14.0 * scale).round() as i32;
-
         let pill_border = match state.phase {
             CursorPhase::Verified => palette::GREEN_OK,
             CursorPhase::Failed | CursorPhase::EmergencyStopped => palette::RED_ALERT,
@@ -902,6 +960,13 @@ pub fn render_monitor_overlay(
             _ if state.mode == ControlMode::ForegroundCollaboration => palette::FOREGROUND_ACCENT,
             _ => palette::CYAN_BRIGHT,
         };
+
+        // 2b. Crisp macOS-style AI pointer arrow with dynamic phase/mode aura
+        surface.draw_mac_ai_arrow(lx, ly, scale, pill_border);
+
+        // 2c. Compact rounded "AI" pill badge next to cursor (native Windows system font)
+        let pill_x = (lx + 15.0 * scale).round() as i32;
+        let pill_y = (ly + 14.0 * scale).round() as i32;
 
         let badge_text = build_cursor_badge_text(state);
         let pill_rect = surface.draw_pill_badge(
@@ -946,19 +1011,17 @@ pub fn render_monitor_overlay(
     drew_anything
 }
 
-/// Build the concise pill text next to the AI pointer arrow.
+/// Build the concise localized pill text next to the AI pointer arrow.
 fn build_cursor_badge_text(state: &VirtualCursorState) -> String {
-    let prefix = if state.visibility == CursorVisibility::DockedEdge {
-        "AI API"
-    } else if state.mode == ControlMode::ForegroundCollaboration {
-        "AI 接管中"
-    } else {
-        "AI"
-    };
+    let locale = UiLocale::system();
+    let prefix = locale.badge_ai_prefix(
+        state.visibility == CursorVisibility::DockedEdge,
+        state.mode == ControlMode::ForegroundCollaboration,
+    );
 
     match state.phase {
-        CursorPhase::Paused => format!("{prefix} · 已暂停"),
-        CursorPhase::EmergencyStopped => "AI · STOPPED".to_string(),
+        CursorPhase::Paused => format!("{prefix} · {}", locale.badge_paused()),
+        CursorPhase::EmergencyStopped => locale.badge_stopped().to_string(),
         _ => match state.action_label.as_deref() {
             Some(lbl) if !lbl.trim().is_empty() => {
                 let truncated: String = lbl.trim().chars().take(24).collect();
@@ -969,49 +1032,42 @@ fn build_cursor_badge_text(state: &VirtualCursorState) -> String {
     }
 }
 
-/// Render a subtle top-center status banner when Paused, EmergencyStopped, or in ForegroundCollaboration.
+/// Render a crisp top-center localized status banner when Paused, EmergencyStopped, or in ForegroundCollaboration.
 fn render_status_banner(
     surface: &mut Surface<'_>,
     dpi_scale: f32,
     state: &VirtualCursorState,
 ) -> bool {
+    let locale = UiLocale::system();
     let (banner_text, border_color) = match state.phase {
         CursorPhase::EmergencyStopped => (
-            format!(
-                "AI EMERGENCY STOPPED: {}",
-                state
-                    .pause_reason
-                    .as_deref()
-                    .unwrap_or("Stopped by local user")
-            ),
+            locale.banner_emergency_stopped(state.pause_reason.as_deref()),
             palette::RED_ALERT,
         ),
         CursorPhase::Paused => (
-            format!(
-                "AI 已暂停: {}",
-                state.pause_reason.as_deref().unwrap_or("Paused by user")
-            ),
+            locale.banner_paused(state.pause_reason.as_deref()),
             palette::AMBER_WARN,
         ),
         _ if state.mode == ControlMode::ForegroundCollaboration => (
-            "AI 接管中 (Foreground Mode) - Move mouse or press Emergency Stop".to_string(),
+            locale.banner_foreground_active().to_string(),
             palette::FOREGROUND_ACCENT,
         ),
         _ => return false,
     };
 
-    let font_scale = if dpi_scale >= 1.25 { 2 } else { 1 };
-    let (tw, _th) = Surface::measure_text(&banner_text, font_scale);
-    let pad_x = (12.0 * dpi_scale).round() as i32;
+    let s = dpi_scale.clamp(0.75, 3.0);
+    let font_px = (12.5 * s).round() as i32;
+    let (tw, _th) = Surface::measure_ui_text(&banner_text, font_px, true);
+    let pad_x = (9.0 * s).round() as i32;
     let total_w = tw + pad_x * 2;
     let x = ((surface.width - total_w) / 2).max(12);
-    let y = (16.0 * dpi_scale).round() as i32;
+    let y = (16.0 * s).round() as i32;
 
     surface.draw_pill_badge(
         x,
         y,
         &banner_text,
-        dpi_scale,
+        s,
         palette::CARD_BG,
         border_color,
         palette::WHITE,

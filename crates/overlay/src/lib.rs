@@ -3,7 +3,9 @@
 
 pub mod animator;
 pub mod dpi;
+pub mod font;
 pub mod hotkey;
+pub mod i18n;
 pub mod preview;
 pub mod registry;
 pub mod renderer;
@@ -156,18 +158,9 @@ impl OverlayManager {
             return Ok(true);
         }
 
-        let mode_name = match requested_mode {
-            ControlMode::Independent => "Independent Mode (Background / Non-Focus-Stealing)",
-            ControlMode::ForegroundCollaboration => {
-                "Foreground Collaboration Mode (REAL Mouse/Keyboard Input)"
-            }
-            ControlMode::Isolation => "Isolation Mode",
-        };
-
-        let title = "Antigravity Computer-Use — Local Authorization";
-        let body = format!(
-            "Authorize Antigravity AI session?\n\nMode: {mode_name}\nDetails: {summary}\n\nClick Yes to authorize, or No to deny."
-        );
+        let locale = i18n::UiLocale::system();
+        let title = locale.auth_dialog_title();
+        let body = locale.auth_dialog_body(requested_mode, summary);
         let is_warning = requested_mode == ControlMode::ForegroundCollaboration;
 
         show_local_confirmation_dialog(title, &body, is_warning)
@@ -182,10 +175,9 @@ impl OverlayManager {
             return Ok(true);
         }
 
-        let title = "Antigravity Computer-Use — High-Impact Action Confirmation";
-        let body = format!(
-            "The AI is requesting a high-impact action:\n\n{summary}\n\nDo you explicitly approve executing this action?"
-        );
+        let locale = i18n::UiLocale::system();
+        let title = locale.high_impact_dialog_title();
+        let body = locale.high_impact_dialog_body(summary);
         show_local_confirmation_dialog(title, &body, true)
     }
 

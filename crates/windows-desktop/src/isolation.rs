@@ -9,6 +9,7 @@ use acu_core::{AcuError, ErrorCode, IsolationSnapshot, PhysicalPoint, WindowIden
 use std::mem::size_of;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, MessageBoxW,
@@ -97,11 +98,31 @@ pub async fn request_local_high_impact_confirmation(summary: &str) -> Result<boo
         }
     }
 
-    let body = format!(
-        "Antigravity Computer-Use requests confirmation for a high-impact action:\n\n{}\n\nAllow this action?",
-        summary
-    );
-    let title = "Antigravity Computer-Use — Confirm High-Impact Action";
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    let primary = lang_id & 0x03FF;
+    let sub = (lang_id >> 10) & 0x003F;
+    let (title, body) = match primary {
+        0x04 if matches!(sub, 0x01 | 0x03 | 0x05) => (
+            "Antigravity 電腦操控 — 本地授權確認",
+            format!("Antigravity 電腦操控請求確認：\n\n{}\n\n是否允許執行此操作？", summary),
+        ),
+        0x04 => (
+            "Antigravity 电脑操控 — 本地授权确认",
+            format!("Antigravity 电脑操控请求确认：\n\n{}\n\n是否允许执行此操作？", summary),
+        ),
+        0x11 => (
+            "Antigravity Computer-Use — ローカル確認",
+            format!("Antigravity Computer-Use が確認を求めています：\n\n{}\n\nこの操作を許可しますか？", summary),
+        ),
+        0x12 => (
+            "Antigravity Computer-Use — 로컬 확인",
+            format!("Antigravity Computer-Use가 확인을 요청합니다:\n\n{}\n\n이 작업을 허용하시겠습니까?", summary),
+        ),
+        _ => (
+            "Antigravity Computer-Use — Local Confirmation",
+            format!("Antigravity Computer-Use requests confirmation:\n\n{}\n\nAllow this action?", summary),
+        ),
+    };
 
     tokio::task::spawn_blocking(move || {
         let mut body_w: Vec<u16> = body.encode_utf16().collect();

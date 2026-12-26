@@ -118,10 +118,11 @@ if (Test-Path -LiteralPath $targetDir) {
     if (-not $Force) {
         throw "Plugin directory already exists: $targetDir`nRe-run with -Force to overwrite, or run scripts\uninstall-plugin.ps1 first."
     }
+    # Prefer in-place file overwrite when Antigravity is running (its live file watcher holds directory handles on rules/skills).
     try {
-        Remove-Item -LiteralPath $targetDir -Recurse -Force
+        Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction Stop
     } catch {
-        throw "Failed to replace existing plugin directory '$targetDir'. If bin\computer-use.exe is currently running under Antigravity, disable the plugin or run 'scripts\uninstall-plugin.ps1 -StopRunningServer' first.`nDetails: $($_.Exception.Message)"
+        Write-Host "  Note: existing plugin directory is watched by Antigravity; performing clean in-place file update." -ForegroundColor Gray
     }
 }
 

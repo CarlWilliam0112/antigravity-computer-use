@@ -7,6 +7,7 @@
 //! and target bounding-box highlight accurately mapped into thumbnail coordinates.
 
 use crate::animator::AnimationSample;
+use crate::i18n::UiLocale;
 use crate::registry::global_registry;
 use crate::renderer::{palette, Surface};
 use acu_core::{
@@ -231,22 +232,25 @@ pub fn render_preview_card(
     let header_mid_y = layout.header_height as f32 * 0.5;
     surface.fill_circle(14.0 * s, header_mid_y, dot_r, border_color);
 
+    let locale = UiLocale::system();
+    let header_prefix = locale.preview_header();
     let header_title = match preview.label.as_deref().or(state.action_label.as_deref()) {
         Some(lbl) if !lbl.trim().is_empty() => {
-            let clean: String = lbl.trim().chars().take(18).collect();
-            format!("后台 / Background · {clean}")
+            let clean: String = lbl.trim().chars().take(20).collect();
+            format!("{header_prefix} · {clean}")
         }
-        _ => "后台 / Background".to_string(),
+        _ => header_prefix.to_string(),
     };
 
-    let font_scale = if s >= 1.4 { 2 } else { 1 };
-    let (_, th) = Surface::measure_text(&header_title, font_scale);
+    let font_px = (13.0 * s).round() as i32;
+    let (_, th) = Surface::measure_ui_text(&header_title, font_px, true);
     let text_y = ((layout.header_height - th) / 2).max(2);
-    surface.draw_text(
+    surface.draw_ui_text(
         (24.0 * s).round() as i32,
         text_y,
         &header_title,
-        font_scale,
+        font_px,
+        true,
         palette::WHITE,
     );
 

@@ -9,6 +9,7 @@
 //!
 //! Runs strictly on the dedicated Win32 GUI message-loop thread.
 
+use crate::i18n::UiLocale;
 use crate::renderer::{palette, Surface};
 use acu_core::{ControlMode, CursorPhase, LocalControlEvent, LocalControlEventKind};
 use std::ffi::c_void;
@@ -145,14 +146,9 @@ impl TrayController {
             let Ok(hmenu) = CreatePopupMenu() else {
                 return None;
             };
+            let locale = UiLocale::system();
 
-            let mode_str = match current_mode {
-                ControlMode::Independent => "Independent",
-                ControlMode::ForegroundCollaboration => "Foreground Collaboration",
-                ControlMode::Isolation => "Isolation",
-            };
-            let phase_str = format!("{current_phase:?}");
-            let header = format!("Antigravity AI  [{mode_str} | {phase_str}]");
+            let header = locale.tray_header(current_mode, current_phase);
             append_menu_item(hmenu, MF_STRING | MF_GRAYED, 0, &header);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -171,13 +167,13 @@ impl TrayController {
                 hmenu,
                 ind_flags,
                 CMD_MODE_INDEPENDENT as usize,
-                "Authorize Independent Mode",
+                locale.tray_authorize_independent(),
             );
             append_menu_item(
                 hmenu,
                 fg_flags,
                 CMD_MODE_FOREGROUND as usize,
-                "Authorize Foreground Mode",
+                locale.tray_authorize_foreground(),
             );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -192,11 +188,16 @@ impl TrayController {
                 MF_STRING | MF_GRAYED
             };
 
-            append_menu_item(hmenu, pause_flags, CMD_PAUSE as usize, "Pause AI");
-            append_menu_item(hmenu, resume_flags, CMD_RESUME as usize, "Resume AI");
+            append_menu_item(hmenu, pause_flags, CMD_PAUSE as usize, locale.tray_pause());
+            append_menu_item(
+                hmenu,
+                resume_flags,
+                CMD_RESUME as usize,
+                locale.tray_resume(),
+            );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            let stop_label = format!("Emergency Stop ({hotkey_label})");
+            let stop_label = locale.tray_emergency_stop(hotkey_label);
             append_menu_item(hmenu, MF_STRING, CMD_EMERGENCY_STOP as usize, &stop_label);
 
             let mut pt = POINT::default();
@@ -234,7 +235,7 @@ impl TrayController {
                 }),
                 CMD_PAUSE => Some(LocalControlEvent {
                     kind: LocalControlEventKind::PauseRequested {
-                        reason: "Paused via System Tray".to_string(),
+                        reason: locale.tray_pause_reason().to_string(),
                     },
                 }),
                 CMD_RESUME => Some(LocalControlEvent {
@@ -302,9 +303,9 @@ fn write_wide_buf(dst: &mut [u16], text: &str) {
     }
 }
 
-/// Programmatically synthesize a crisp 32x32 cyan-blue AI pointer HICON (zero external `.ico` files).
+/// Programmatically synthesize a high-DPI 64x64 macOS-style AI pointer HICON (supersampled for razor-sharp taskbar clarity).
 fn create_ai_tray_icon() -> HICON {
-    const ICON_SIZE: i32 = 32;
+    const ICON_SIZE: i32 = 64;
     unsafe {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -332,9 +333,11 @@ fn create_ai_tray_icon() -> HICON {
             std::slice::from_raw_parts_mut(bits as *mut u8, (ICON_SIZE * ICON_SIZE * 4) as usize);
         let mut surface = Surface::from_slice(ICON_SIZE, ICON_SIZE, buf);
         surface.clear_transparent();
-        surface.fill_rounded_rect(1.0, 1.0, 30.0, 30.0, 7.0, palette::NAVY_OUTLINE);
-        surface.stroke_rounded_rect(1.5, 1.5, 29.0, 29.0, 7.0, 1.8, palette::CYAN_BRIGHT, false);
-        surface.draw_ai_arrow(7.0, 4.0, 0.8);
+        // Sleek dark-glass macOS rounded icon tile with luminous cyan AI rim + crisp macOS pointer
+        surface.fill_rounded_rect(3.0, 3.0, 58.0, 58.0, 14.0, palette::MAC_ICON_BG);
+        surface.stroke_rounded_rect(3.5, 3.5, 57.0, 57.0, 14.0, 3.0, palette::CYAN_BRIGHT, false);
+        surface.draw_ai_arrow(19.0, 11.0, 1.75);
+        surface.fill_circle(48.0, 48.0, 6.0, palette::CYAN_BRIGHT);
 
         let mask_bmp = CreateBitmap(ICON_SIZE, ICON_SIZE, 1, 1, None);
         let icon_info = ICONINFO {

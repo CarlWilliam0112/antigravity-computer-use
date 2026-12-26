@@ -4,7 +4,7 @@
 
 > 面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控 MCP 插件（Rust 原生实现）。提供**独立可见的青蓝色 AI 光标**、严格输入隔离、混合式路由（CDP / UIA / 前台协作）与闭环验证能力。
 >
-> 当前版本：**`v0.2.0-preview`（v0.2 Preview）**
+> 当前版本：**`v0.3.0-preview`（v0.3 Preview）**
 
 ---
 
@@ -12,8 +12,9 @@
 
 ### 核心特性
 
-- **独立可见的 AI 虚拟光标（`acu-overlay`）**
-  - 独立 Win32 GUI 线程绘制预乘 Alpha 青蓝色 AI 指针、深色描边与 `"AI"` 徽章，支持平滑缓动移动、目标边界高亮、点击波纹，以及 `Verified`（勾号）/ `Failed`（警示）/ `Paused`（暂停）/ `ApiDocked`（停靠）/ `EmergencyStopped`（急停）全阶段反馈。
+- **独立可见的 macOS 风格 AI 虚拟光标与高清系统字体（`acu-overlay`）**
+  - 独立 Win32 GUI 线程绘制 **类 macOS 风格 AI 指针**（深曜石色箭身 + 柔和投影 + 纯白描边 + 动态青蓝/状态光晕），文字全部采用 **Windows 原生系统 UI 字体**（自动随系统语言匹配微软雅黑 UI / Segoe UI，高清抗锯齿），并配备 64×64 超采样托盘图标与 `Verified` / `Failed` / `Paused` / `ApiDocked` / `EmergencyStopped` 全阶段反馈。
+  - 托盘控制面板、本地授权弹窗、状态横幅与后台预览标题 **自动跟随 Windows 系统显示语言**（简体中文 / 繁體中文 / 日本語 / 한국어 / English）。
   - 每台显示器创建透明、无边框、置顶、不抢焦点的点击穿透覆盖层（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`），通过 `WDA_EXCLUDEFROMCAPTURE`（含隐藏 + `DwmFlush` 回退）保证模型截图不包含 AI 光标。
   - 目标窗口被遮挡时，在不抢焦点的 `"后台 / Background"` 缩略图预览窗中展示目标画面与 AI 光标，绝不在遮挡窗口上绘制误导性点击。
   - 提供系统托盘本地控制菜单、全局紧急停止热键（`Ctrl+Alt+Shift+Esc`），以及前台协作模式下的**屏幕左上角强制急停保护**（避免轻碰鼠标误触暂停）。
@@ -38,12 +39,12 @@
 
 ### 快速安装与使用（Windows 11 x64）
 
-#### 方式一：直接下载预编译 Release（推荐）
-1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.2.0-preview-windows-x64.zip`。
-2. 解压后，在解压目录运行一键安装脚本（会自动解析本机精确绝对路径并复制到 `%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`，**不会修改 `config.json` 或任何 Antigravity 本体文件**）：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install-plugin.ps1 -Force
-   ```
+#### 方式一：直接下载预编译 Release 一键配置（推荐）
+1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.3.0-preview-windows-x64.zip`。
+2. 解压后，直接**双击运行 `一键配置.bat`**（或在终端运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`）：
+   - 自动停止旧版进程、将插件安装至 `%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`（**绝不修改 `config.json` 或任何 Antigravity 本体文件**）；
+   - 自动解析绝对路径并执行 8 个 MCP 工具 + DPI V2 + OCR 语言包自检；
+   - 如需卸载，双击同目录 **`一键卸载.bat`** 即可。
 3. 在 Antigravity 的 **插件 / Customizations** 中确认 **Computer Use (Windows)** 与 MCP 服务 `acu`（8 个工具）处于启用状态即可开始使用。
 
 #### 方式二：从源码编译安装
@@ -123,7 +124,7 @@ antigravity-computer-use/
 
 ### Quick Start (Windows 11 x64)
 
-Download `antigravity-computer-use-v0.2.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and run `install-plugin.ps1 -Force`, or build from source:
+Download `antigravity-computer-use-v0.3.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and double-click **`一键配置.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`), or build from source:
 
 ```powershell
 cargo fmt --all -- --check
