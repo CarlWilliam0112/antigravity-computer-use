@@ -607,6 +607,9 @@ impl ComputerUseEngine {
                 .backend
                 .capture_window(&target_identity, &overlay_hwnds, Some(&hide_cb))
                 .await?;
+            if !frame.capture_origin.is_empty() {
+                live_window.bounds = frame.capture_origin;
+            }
 
             let is_stale = prev_frame_hash == Some(frame.frame_hash_sha256);
             if is_stale {
@@ -702,7 +705,7 @@ impl ComputerUseEngine {
 
         live_window.title = sanitize_untrusted_text(&live_window.title, 256);
 
-        let state_id = {
+        let (state_id, show_cursor) = {
             let mut guard = self.session.lock().unwrap();
             let active = guard.as_mut().ok_or_else(|| {
                 AcuError::new(
@@ -720,12 +723,36 @@ impl ComputerUseEngine {
             if new_image_mapping.is_some() {
                 active.latest_image_mapping = new_image_mapping;
             }
-            active.state.record_observation(
+            let show_cursor = active.state.show_cursor;
+            let sid = active.state.record_observation(
                 live_window.clone(),
                 elements.clone(),
                 new_frame_hash,
-            )?
+            )?;
+            (sid, show_cursor)
         };
+
+        // Keep on-screen overlay recognition bounds synchronized immediately with the latest window geometry.
+        if show_cursor && !live_window.bounds.is_empty() {
+            let sync_cursor = VirtualCursorState {
+                session_id: Some(params.session_id.clone()),
+                target_window: Some(target_identity.clone()),
+                target_element_id: None,
+                target_bbox: Some(live_window.bounds),
+                position: live_window.bounds.center(),
+                phase: CursorPhase::Idle,
+                visibility: VirtualCursorState::resolve_visibility(live_window.occlusion, true),
+                mode,
+                occlusion: live_window.occlusion,
+                action_label: Some(if mode.allows_foreground_input() {
+                    "AI 接管中".into()
+                } else {
+                    "AI".into()
+                }),
+                pause_reason: None,
+            };
+            let _ = self.overlay.update_state(sync_cursor, 0);
+        }
 
         let data = ObserveData {
             state_id,
@@ -990,6 +1017,22 @@ impl ComputerUseEngine {
             ));
         }
         if bounds_drifted(observed.window.bounds, live_window.bounds) {
+            if !live_window.bounds.is_empty() {
+                let sync_cursor = VirtualCursorState {
+                    session_id: Some(params.session_id.clone()),
+                    target_window: Some(target_identity.clone()),
+                    target_element_id: None,
+                    target_bbox: Some(live_window.bounds),
+                    position: live_window.bounds.center(),
+                    phase: CursorPhase::Idle,
+                    visibility: VirtualCursorState::resolve_visibility(live_window.occlusion, true),
+                    mode,
+                    occlusion: live_window.occlusion,
+                    action_label: Some("窗口尺寸已更新".into()),
+                    pause_reason: None,
+                };
+                let _ = self.overlay.update_state(sync_cursor, 0);
+            }
             return Ok(ActionResult::stale(
                 &params.action_id,
                 "Target window moved or resized since `observe`. Call `observe` to refresh state_id.",

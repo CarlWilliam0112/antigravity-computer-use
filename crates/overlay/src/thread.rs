@@ -21,6 +21,7 @@ use acu_core::{
     AcuError, ControlMode, CursorPhase, CursorVisibility, ErrorCode, LocalControlEvent,
     LocalControlEventKind, MonitorInfo, PhysicalRect, PreviewSnapshot, VirtualCursorState,
 };
+use std::cell::Cell;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Once, RwLock};
@@ -28,22 +29,82 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+    GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    EVENT_OBJECT_LOCATIONCHANGE, GWLP_USERDATA, HWND_MESSAGE, MSG, OBJID_WINDOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 const HOST_CLASS_NAME: PCWSTR = w!("AcuOverlayHostMessageWindowClass");
 static REGISTER_HOST_CLASS: Once = Once::new();
 
 const WM_APP_CMD: u32 = WM_APP + 0x10;
+const WM_APP_TARGET_MOVED: u32 = WM_APP + 0x13;
 const TIMER_ANIMATION_ID: usize = 0xAC02;
+
+thread_local! {
+    static GUI_HOST_HWND: Cell<isize> = const { Cell::new(0) };
+}
+
+unsafe extern "system" fn target_location_win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if event == EVENT_OBJECT_LOCATIONCHANGE
+        && id_object == OBJID_WINDOW.0
+        && id_child == 0
+        && !hwnd.is_invalid()
+    {
+        let host_raw = GUI_HOST_HWND.with(|c| c.get());
+        if host_raw != 0 {
+            let host = HWND(host_raw as *mut std::ffi::c_void);
+            let _ = PostMessageW(
+                Some(host),
+                WM_APP_TARGET_MOVED,
+                WPARAM(hwnd.0 as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn query_live_window_bounds(hwnd_u64: u64) -> Option<PhysicalRect> {
+    let hwnd = HWND(hwnd_u64 as *mut std::ffi::c_void);
+    if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return None;
+    }
+    let mut rect = RECT::default();
+    let dwm_ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .is_ok()
+    };
+    if !dwm_ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    Some(PhysicalRect::new(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+    ))
+}
 
 /// Configuration for `OverlayManager`.
 #[derive(Debug, Clone)]
@@ -225,6 +286,8 @@ struct GuiRuntime {
     timer_running: bool,
     capture_hidden: bool,
     emergency_latched: bool,
+    target_track_hook: Option<(u32, u64, HWINEVENTHOOK)>,
+    last_tracked_window_bounds: Option<PhysicalRect>,
     pending_motion_waiter: Option<mpsc::SyncSender<()>>,
     tray: TrayController,
     hotkey: EmergencyHotkey,
@@ -384,6 +447,133 @@ impl GuiRuntime {
         self.set_timer_active(need_timer);
     }
 
+    fn unhook_target_location(&mut self) {
+        if let Some((_, _, hook)) = self.target_track_hook.take() {
+            if !hook.is_invalid() {
+                unsafe {
+                    let _ = UnhookWinEvent(hook);
+                }
+            }
+        }
+        self.last_tracked_window_bounds = None;
+    }
+
+    fn sync_target_location_hook(&mut self) {
+        let desired = if self.state.session_id.is_some()
+            && self.state.visibility != CursorVisibility::Hidden
+        {
+            self.state
+                .target_window
+                .as_ref()
+                .map(|id| (id.pid, id.hwnd))
+        } else {
+            None
+        };
+
+        match (desired, self.target_track_hook) {
+            (None, Some(_)) => self.unhook_target_location(),
+            (Some((pid, hwnd)), Some((cur_pid, cur_hwnd, _)))
+                if pid == cur_pid && hwnd == cur_hwnd =>
+            {
+                if let Some(bounds) = query_live_window_bounds(hwnd) {
+                    self.last_tracked_window_bounds = Some(bounds);
+                }
+            }
+            (Some((pid, hwnd)), _) => {
+                self.unhook_target_location();
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(target_location_win_event_proc),
+                        pid,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                if !hook.is_invalid() {
+                    self.target_track_hook = Some((pid, hwnd, hook));
+                }
+                self.last_tracked_window_bounds = query_live_window_bounds(hwnd);
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn handle_target_window_moved_or_resized(&mut self, moved_hwnd: usize) {
+        let Some(target_id) = self.state.target_window.as_ref() else {
+            return;
+        };
+        if target_id.hwnd as usize != moved_hwnd {
+            return;
+        }
+        if self.state.session_id.is_none() || self.state.visibility == CursorVisibility::Hidden {
+            return;
+        }
+
+        let hwnd = HWND(moved_hwnd as *mut std::ffi::c_void);
+        if unsafe { IsIconic(hwnd).as_bool() } {
+            if self.state.target_bbox.is_some() {
+                self.state.target_bbox = None;
+                self.render_frame(Instant::now());
+            }
+            return;
+        }
+
+        let Some(new_bounds) = query_live_window_bounds(target_id.hwnd) else {
+            return;
+        };
+        if new_bounds.is_empty() {
+            return;
+        }
+        let prev_bounds = self.last_tracked_window_bounds;
+        if prev_bounds == Some(new_bounds) {
+            return;
+        }
+        self.last_tracked_window_bounds = Some(new_bounds);
+
+        let now = Instant::now();
+        if unsafe { GetForegroundWindow() } == hwnd {
+            self.state.visibility = CursorVisibility::DesktopOverlay;
+            self.state.occlusion = acu_core::WindowOcclusion::Visible;
+        }
+        let size_changed = prev_bounds
+            .map(|p| p.width() != new_bounds.width() || p.height() != new_bounds.height())
+            .unwrap_or(true);
+
+        if self.state.target_element_id.is_none() || size_changed {
+            // Track the resized/moved window's full recognition region immediately.
+            self.state.target_bbox = Some(new_bounds);
+            let center = new_bounds.center();
+            self.state.position = center;
+            let _ = self.animator.set_target(center, 0, now);
+        } else if let Some(prev) = prev_bounds {
+            // Pure translation (same size): shift the highlighted element box by (dx, dy).
+            let dx = new_bounds.left - prev.left;
+            let dy = new_bounds.top - prev.top;
+            if let Some(bbox) = self.state.target_bbox {
+                self.state.target_bbox = Some(PhysicalRect::new(
+                    bbox.left + dx,
+                    bbox.top + dy,
+                    bbox.right + dx,
+                    bbox.bottom + dy,
+                ));
+            }
+            let shifted = acu_core::PhysicalPoint::new(
+                self.state.position.x + dx,
+                self.state.position.y + dy,
+            );
+            self.state.position = shifted;
+            let _ = self.animator.set_target(shifted, 0, now);
+        }
+
+        if let Ok(mut guard) = self.shared.latest_state.write() {
+            *guard = self.state.clone();
+        }
+        self.render_frame(now);
+    }
+
     fn update_tray_tooltip(&self) {
         let display_phase = if self.emergency_latched {
             CursorPhase::EmergencyStopped
@@ -427,6 +617,7 @@ impl GuiRuntime {
                     }
 
                     self.state = state.clone();
+                    self.sync_target_location_hook();
                     if let Ok(mut guard) = self.shared.latest_state.write() {
                         *guard = state;
                     }
@@ -486,6 +677,7 @@ impl GuiRuntime {
                 }
                 OverlayCommand::ClearSession { done_tx } => {
                     self.release_motion_waiter();
+                    self.unhook_target_location();
                     self.animator.reset();
                     self.preview_snapshot = None;
                     self.state = VirtualCursorState::default();
@@ -507,6 +699,7 @@ impl GuiRuntime {
                 }
                 OverlayCommand::Shutdown { done_tx } => {
                     self.release_motion_waiter();
+                    self.unhook_target_location();
                     self.set_timer_active(false);
                     self.tray.remove();
                     self.hotkey.unregister();
@@ -816,6 +1009,8 @@ fn run_gui_thread(
         timer_running: false,
         capture_hidden: false,
         emergency_latched: false,
+        target_track_hook: None,
+        last_tracked_window_bounds: None,
         pending_motion_waiter: None,
         tray,
         hotkey,
@@ -826,6 +1021,7 @@ fn run_gui_thread(
 
     let wda_excluded_all = runtime.all_wda_excluded();
     let runtime_ptr = Box::into_raw(runtime);
+    GUI_HOST_HWND.with(|c| c.set(host_hwnd.0 as isize));
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, runtime_ptr as isize);
     }
@@ -848,8 +1044,10 @@ fn run_gui_thread(
     }
 
     // Reclaim runtime and run clean Drops (removes tray, unregisters hotkey, destroys windows)
+    GUI_HOST_HWND.with(|c| c.set(0));
     let mut runtime = unsafe { Box::from_raw(runtime_ptr) };
     runtime.release_motion_waiter();
+    runtime.unhook_target_location();
     runtime.tray.remove();
     runtime.hotkey.unregister();
     runtime.overlays.clear();
@@ -898,6 +1096,10 @@ unsafe extern "system" fn host_wnd_proc(
                 if let Some(action) = FloatingBarAction::from_wparam(wparam.0) {
                     runtime.handle_floating_bar_action(action);
                 }
+                return LRESULT(0);
+            }
+            WM_APP_TARGET_MOVED => {
+                runtime.handle_target_window_moved_or_resized(wparam.0);
                 return LRESULT(0);
             }
             WM_DISPLAYCHANGE => {

@@ -703,6 +703,10 @@ struct DomElementRecord {
     state_flags: Vec<String>,
     rect: DomRect,
     dpr: f64,
+    #[serde(default)]
+    viewport_w: Option<f64>,
+    #[serde(default)]
+    viewport_h: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -858,7 +862,9 @@ impl CdpAdapter {
                     value_preview: valuePreview,
                     state_flags: flags,
                     rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
-                    dpr: dpr
+                    dpr: dpr,
+                    viewport_w: window.innerWidth || 0,
+                    viewport_h: window.innerHeight || 0
                 });
             }
             return out;
@@ -926,7 +932,9 @@ impl CdpAdapter {
                     value_preview: valuePreview,
                     state_flags: flags,
                     rect: {{ left: r.left, top: r.top, right: r.right, bottom: r.bottom }},
-                    dpr: dpr
+                    dpr: dpr,
+                    viewport_w: window.innerWidth || 0,
+                    viewport_h: window.innerHeight || 0
                 }};
             }})()"#
         );
@@ -1202,8 +1210,17 @@ fn record_to_ui_element(idx: usize, rec: DomElementRecord, window: &WindowInfo) 
     } else {
         (window.dpi.max(96) as f64) / 96.0
     };
-    let origin_x = window.client_bounds.left;
-    let origin_y = window.client_bounds.top;
+    let (origin_x, origin_y) = match (rec.viewport_w, rec.viewport_h) {
+        (Some(vw), Some(vh)) if vw.is_finite() && vh.is_finite() && vw > 1.0 && vh > 1.0 => {
+            let vp_w_px = (vw * dpr).round() as i32;
+            let vp_h_px = (vh * dpr).round() as i32;
+            let ox =
+                window.client_bounds.left + ((window.client_bounds.width() - vp_w_px) / 2).max(0);
+            let oy = (window.client_bounds.bottom - vp_h_px).max(window.client_bounds.top);
+            (ox, oy)
+        }
+        _ => (window.client_bounds.left, window.client_bounds.top),
+    };
     let bounds = PhysicalRect::new(
         origin_x + (rec.rect.left * dpr).round() as i32,
         origin_y + (rec.rect.top * dpr).round() as i32,
