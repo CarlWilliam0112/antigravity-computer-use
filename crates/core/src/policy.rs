@@ -153,6 +153,19 @@ impl CapabilityAllowlist {
         ] {
             list.allow(CapabilityKey::new("wordpad.exe", "*", role, pattern));
         }
+
+        // mspaint.exe & taskmgr.exe: standard UIA buttons, tabs, lists, and checkboxes
+        for proc_name in ["mspaint.exe", "taskmgr.exe"] {
+            for (role, pattern) in [
+                (UiRole::Button, UiPattern::Invoke),
+                (UiRole::CheckBox, UiPattern::Toggle),
+                (UiRole::TabItem, UiPattern::SelectionItem),
+                (UiRole::List, UiPattern::Scroll),
+                (UiRole::ListItem, UiPattern::SelectionItem),
+            ] {
+                list.allow(CapabilityKey::new(proc_name, "*", role, pattern));
+            }
+        }
         list
     }
 
@@ -448,7 +461,7 @@ impl PolicyEngine {
             } else {
                 Err(PolicyDecision::RequiresForeground {
                     reason: format!(
-                        "Action '{}' requires real foreground input and is blocked in Independent Mode. Ask the user to authorize Foreground Collaboration Mode locally via the system tray.",
+                        "Action '{}' requires real foreground input and is blocked in Independent Mode. Click '切前台' on the floating control bar or '授权前台协作模式' in the system tray to authorize Foreground Collaboration Mode locally.",
                         action.short_label()
                     ),
                 })
@@ -490,7 +503,7 @@ impl PolicyEngine {
                         return Err(PolicyDecision::Unsupported {
                             code: ErrorCode::UnverifiedControlCapability,
                             reason: format!(
-                                "Control ({}, {:?}, {:?}) is not in the verified non-focus-stealing Independent Mode allowlist.",
+                                "Control ({}, {:?}, {:?}) is not in the verified non-focus-stealing Independent Mode allowlist. Click '切前台' on the floating bar / tray to authorize Foreground Collaboration Mode, or add it to allowlist.json.",
                                 window.process_name, el.role, effective_pattern
                             ),
                         });

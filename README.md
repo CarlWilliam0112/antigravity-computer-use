@@ -4,7 +4,7 @@
 
 > 面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控 MCP 插件（Rust 原生实现）。提供**独立可见的青蓝色 AI 光标**、严格输入隔离、混合式路由（CDP / UIA / 前台协作）与闭环验证能力。
 >
-> 当前版本：**`v0.4.0-preview`（v0.4 Preview）**
+> 当前版本：**`v0.4.1-preview`（v0.4.1 Preview）**
 
 ---
 
@@ -16,7 +16,8 @@
   - 独立 Win32 GUI 线程绘制 **类 macOS 风格 AI 指针**（深曜石色箭身 + 柔和投影 + 纯白描边 + 动态光晕），支持在托盘菜单自由切换 **4 种配色主题（青蓝 / 翡翠绿 / 星云紫 / 琥珀金）**、**3 档光标大小（小 / 标准 / 大）** 与 **4 组自定义全局急停热键**。
   - 会话运行时在屏幕顶部居中自动弹出**半透明悬浮迷你控制条**（不抢焦点、截屏自动排除），支持直接点按切换独立/前台模式、暂停/恢复与一键急停。
   - 文字全部采用 **Windows 原生系统 UI 字体**（微软雅黑 UI / Segoe UI，高清抗锯齿），托盘控制面板、本地授权弹窗、状态横幅与后台预览标题**自动跟随 Windows 系统显示语言**（简体中文 / 繁體中文 / 日本語 / 한국어 / English）。
-  - 支持通过 `%APPDATA%\antigravity-computer-use\allowlist.json` 自定义独立模式信任白名单（托盘菜单一键打开配置目录），并已内置常见 Windows 原生应用（`acu-test-app`、`notepad`、`explorer`、`calc`、`wordpad`）基础白名单与运行时焦点泄漏自动熔断保护。
+  - 支持通过 `%APPDATA%\antigravity-computer-use\allowlist.json` 自定义独立模式信任白名单（托盘菜单一键打开配置目录），并已内置常见 Windows 原生应用（`acu-test-app`、`notepad`、`explorer`、`calc`、`wordpad`、`mspaint`、`taskmgr`）基础白名单与运行时焦点泄漏自动熔断保护。
+  - 实时窗口缩放/移动追踪（`SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE)` + 动态 CDP 视口换算）：拖拽调整目标窗口大小、移动、最大化/还原时，屏幕青色识别框与坐标映射逐帧实时跟随，不再滞后。
   - 每台显示器创建透明、无边框、置顶、不抢焦点的点击穿透覆盖层（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`），通过 `WDA_EXCLUDEFROMCAPTURE`（含隐藏 + `DwmFlush` 回退）保证模型截图不包含 AI 光标。
   - 目标窗口被遮挡时，在不抢焦点的 `"后台 / Background"` 缩略图预览窗中展示目标画面与 AI 光标，绝不在遮挡窗口上绘制误导性点击。
   - 提供系统托盘本地控制菜单、全局紧急停止热键（`Ctrl+Alt+Shift+Esc`），以及前台协作模式下的**屏幕左上角强制急停保护**（避免轻碰鼠标误触暂停）。
@@ -24,9 +25,9 @@
 - **服务端强制执行的三种操控模式**
   | 模式 | 执行路径 | 安全保障 |
   |---|---|---|
-  | **独立模式（默认）** | 授权的本机 loopback 浏览器 CDP（Tier 1）+ 经验证不抢焦点的 UIA / Win32 后台控件通道（Tier 2） | 完整保留用户的真实鼠标指针、前台窗口、键盘焦点与剪贴板；无法保证时明确拦截，**绝不自动降级到前台**。 |
-  | **前台协作模式（可选）** | 经用户本地显式授权的 `SendInput` 点击、Unicode 文本输入、滚动、拖拽与快捷键 | 必须由用户在本地 Windows 弹窗中点击确认后启用，自动将授权窗口前置；将真实鼠标甩到**屏幕左上角**或按 **`Ctrl+Alt+Shift+Esc`** 立即暂停/停止。 |
-  | **隔离模式（后续扩展边界）** | 已预留 `IsolationBackend` Trait 接口边界，供未来虚拟机/沙箱桌面扩展 | 当前 v0.2 Preview 运行时明确返回 `unsupported_in_v1`。 |
+  | **独立模式（默认）** | 授权的本机 loopback 浏览器 CDP（Tier 1，`launch_browser` 一键拉起隔离 Edge/Chrome）+ 经验证不抢焦点的 UIA / Win32 后台控件通道（Tier 2） | 完整保留用户的真实鼠标自由移动、前台窗口、键盘焦点与剪贴板；支持托盘/悬浮条随时一键「切独立」，运行时检测到焦点劫持立即自动熔断并拦截，**绝不自动降级到前台**。 |
+  | **前台协作模式（可选）** | 经用户本地显式授权的 `SendInput` 真实坐标点击、Unicode 中文/英文输入、滚动、拖拽与组合快捷键 | 支持通过**顶部悬浮条「切前台」**、**系统托盘「授权前台协作模式」**（支持会话前预授权与会话中热切换）或本地 Windows 弹窗确认启用；执行前台输入前自动将授权窗口前置，将真实鼠标甩到**屏幕左上角**、点击悬浮条**「急停」**或按全局急停热键（默认 `Ctrl+Alt+Shift+Esc`）立即暂停/停止，并可在托盘点击**「解除急停并恢复 AI」**。 |
+  | **隔离模式（后续扩展边界）** | 已预留 `IsolationBackend` Trait 接口边界，供未来虚拟机/沙箱桌面扩展 | 当前 Preview 运行时明确返回 `unsupported_in_v1`。 |
 
 - **多模态视觉、OCR 与隐私保护（`acu-windows-desktop`）**
   - 启动即启用 Per-Monitor DPI Awareness V2，内部统一虚拟桌面物理像素（支持 100%–200% 混合缩放与负坐标副屏）。
@@ -42,12 +43,12 @@
 ### 快速安装与使用（Windows 11 x64）
 
 #### 方式一：直接下载预编译 Release 一键配置（推荐）
-1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.4.0-preview-windows-x64.zip`。
+1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.4.1-preview-windows-x64.zip`。
 2. 解压后，直接**双击运行 `一键配置.bat`**（或在终端运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`）：
    - 自动停止旧版进程、将插件安装至 `%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`（**绝不修改 `config.json` 或任何 Antigravity 本体文件**）；
-   - 自动解析绝对路径并执行 8 个 MCP 工具 + DPI V2 + OCR 语言包自检；
+   - 自动解析绝对路径并执行 9 个 MCP 工具 + DPI V2 + OCR 语言包自检；
    - 如需卸载，双击同目录 **`一键卸载.bat`** 即可。
-3. 在 Antigravity 的 **插件 / Customizations** 中确认 **Computer Use (Windows)** 与 MCP 服务 `acu`（8 个工具）处于启用状态即可开始使用。
+3. 在 Antigravity 的 **插件 / Customizations** 中确认 **Computer Use (Windows)** 与 MCP 服务 `acu`（9 个工具）处于启用状态即可开始使用。
 
 #### 方式二：从源码编译安装
 前置要求：Windows 11 x64、Rust 稳定版（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools（Windows 10/11 SDK）。
@@ -116,8 +117,8 @@ antigravity-computer-use/
   - Local system tray menu, global Emergency Stop hotkey (`Ctrl+Alt+Shift+Esc`), and top-left screen-corner failsafe in Foreground Collaboration mode.
 
 - **Strict Control Modes (Server-Enforced)**
-  - **Independent (Default)**: Authorized loopback Browser CDP (Tier 1) & verified non-focus-stealing UIA / Win32 control channels (Tier 2). Preserves user mouse cursor, foreground window, keyboard focus, and clipboard; never auto-falls back to Foreground mode.
-  - **Foreground Collaboration (Optional)**: Real `SendInput` click, Unicode typing, scroll, drag, and hotkeys. Requires explicit local Windows authorization dialog, auto-brings approved window to front, and halts immediately via top-left screen-corner failsafe or `Ctrl+Alt+Shift+Esc`.
+  - **Independent (Default)**: Authorized loopback Browser CDP (Tier 1, one-click isolated Edge/Chrome via `launch_browser`) & verified non-focus-stealing UIA / Win32 control channels (Tier 2, extensible via `%APPDATA%\antigravity-computer-use\allowlist.json`). Preserves user mouse freedom, foreground window, keyboard focus, and clipboard; never auto-falls back to Foreground mode.
+  - **Foreground Collaboration (Optional)**: Real `SendInput` click, Unicode typing, scroll, drag, and hotkeys. Can be enabled via the top Floating Control Bar (`Fg`/`Indep`), System Tray pre-authorization/live switch, or local Windows confirmation dialog; auto-brings the approved window to front before input, and halts immediately via top-left screen-corner failsafe, floating `Stop`, or customizable global hotkey (`Ctrl+Alt+Shift+Esc`), with one-click tray recovery (`Clear Emergency Stop & Resume AI`).
   - **Isolation (v2 Boundary)**: Documented trait boundary (`IsolationBackend`) for future VM / sandboxed desktop execution (`unsupported_in_v1` at runtime).
 
 - **Multimodal Vision, OCR & Privacy (`acu-windows-desktop`)**
@@ -126,7 +127,7 @@ antigravity-computer-use/
 
 ### Quick Start (Windows 11 x64)
 
-Download `antigravity-computer-use-v0.4.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and double-click **`一键配置.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`), or build from source:
+Download `antigravity-computer-use-v0.4.1-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and double-click **`一键配置.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`), or build from source:
 
 ```powershell
 cargo fmt --all -- --check

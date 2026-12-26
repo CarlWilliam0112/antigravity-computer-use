@@ -66,6 +66,9 @@ pub struct ComputerUseEngine {
     capture_exclusion_query: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     stop_cleanup_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     policy: RwLock<PolicyEngine>,
+    /// User's locally authorized control mode via System Tray / Floating Control Bar.
+    /// Defaults to `ControlMode::Independent`; NEVER mutable by MCP parameters alone.
+    local_authorized_mode: RwLock<ControlMode>,
     session: Mutex<Option<ActiveSession>>,
     idempotency: Mutex<IdempotencyStore>,
     emergency_latched: AtomicBool,
@@ -93,6 +96,7 @@ impl ComputerUseEngine {
             capture_exclusion_query: None,
             stop_cleanup_hook: None,
             policy: RwLock::new(PolicyEngine::default()),
+            local_authorized_mode: RwLock::new(ControlMode::Independent),
             session: Mutex::new(None),
             idempotency: Mutex::new(IdempotencyStore::default()),
             emergency_latched: AtomicBool::new(false),
@@ -185,6 +189,7 @@ impl ComputerUseEngine {
                 warn!(%source, "EMERGENCY STOP triggered locally");
                 self.emergency_latched.store(true, Ordering::SeqCst);
                 *self.emergency_reason.lock().unwrap() = Some(source.clone());
+                *self.local_authorized_mode.write().unwrap() = ControlMode::Independent;
                 let _ = self.backend.set_user_intervention_monitor(false);
                 if let Some(ref hook) = self.stop_cleanup_hook {
                     hook();
@@ -202,9 +207,15 @@ impl ComputerUseEngine {
             }
             LocalControlEventKind::ModeChangedLocally { new_mode } => {
                 info!(?new_mode, "ControlMode changed locally by user");
+                *self.local_authorized_mode.write().unwrap() = new_mode;
                 let mut guard = self.session.lock().unwrap();
                 if let Some(active) = guard.as_mut() {
                     if active.state.set_mode_locally(new_mode).is_ok() {
+                        if new_mode.allows_foreground_input() {
+                            acu_windows_desktop::bring_window_to_foreground(
+                                active.state.target_identity.hwnd,
+                            );
+                        }
                         let _ = self
                             .backend
                             .set_user_intervention_monitor(new_mode.allows_foreground_input());
@@ -417,11 +428,16 @@ impl ComputerUseEngine {
         }
 
         // NEVER escalate to ForegroundCollaboration from MCP parameters alone.
-        // Only grant if explicitly authorized out-of-band by local user dialog or local test harness env var.
-        if params.requested_mode == Some(ControlMode::ForegroundCollaboration) {
+        // Grant ONLY if the user explicitly pre-authorized ForegroundCollaboration locally via
+        // System Tray / Floating Control Bar, or approves an out-of-band native Windows dialog.
+        let locally_preauthorized_fg =
+            *self.local_authorized_mode.read().unwrap() == ControlMode::ForegroundCollaboration;
+        if locally_preauthorized_fg
+            || params.requested_mode == Some(ControlMode::ForegroundCollaboration)
+        {
             let allow_fg_test_env =
                 std::env::var("ACU_LOCAL_TEST_ALLOW_FOREGROUND").as_deref() == Ok("1");
-            let fg_approved = if allow_fg_test_env {
+            let fg_approved = if locally_preauthorized_fg || allow_fg_test_env {
                 true
             } else {
                 let prompt = match acu_overlay::i18n::UiLocale::system() {
@@ -1255,6 +1271,17 @@ impl ComputerUseEngine {
             .trigger_feedback(acting_phase, Some(short_label.clone()));
 
         let pre_exec_iso = self.backend.snapshot_isolation(&target_identity)?;
+
+        // In explicitly authorized Foreground Collaboration Mode, ensure the approved target window
+        // is actually in the foreground before injecting real mouse/keyboard input so clicks never
+        // land on an overlapping window.
+        if mode.allows_foreground_input()
+            && selected_tier == ActionTier::ForegroundCoords
+            && !post_anim_window.is_foreground
+        {
+            acu_windows_desktop::bring_window_to_foreground(target_identity.hwnd);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
 
         let exec_target = LocatedTarget {
             recommended_tier: selected_tier,
@@ -2863,5 +2890,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(started.effective_mode, ControlMode::Independent);
+    }
+
+    #[tokio::test]
+    async fn local_tray_mode_preauth_and_live_toggle() {
+        let (engine, _backend, _overlay) = make_headless_engine();
+        let listed = engine.list_windows(ListWindowsParams::default()).unwrap();
+        let win = &listed.data.windows[0];
+
+        // Local user pre-authorizes Foreground Collaboration via System Tray before start_session
+        engine.handle_local_control_event(LocalControlEvent {
+            kind: LocalControlEventKind::ModeChangedLocally {
+                new_mode: ControlMode::ForegroundCollaboration,
+            },
+        });
+
+        let started = engine
+            .start_session(StartSessionParams {
+                hwnd: win.identity.hwnd,
+                pid: win.identity.pid,
+                process_creation_time_100ns: win.identity.process_creation_time_100ns,
+                requested_mode: Some(ControlMode::ForegroundCollaboration),
+                cdp_ws_url: None,
+                cdp_target_id: None,
+                show_cursor: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(started.effective_mode, ControlMode::ForegroundCollaboration);
+
+        // User toggles back to Independent Mode live via Floating Control Bar / Tray
+        engine.handle_local_control_event(LocalControlEvent {
+            kind: LocalControlEventKind::ModeChangedLocally {
+                new_mode: ControlMode::Independent,
+            },
+        });
+        let (obs, _) = engine
+            .observe(ObserveParams {
+                session_id: started.session_id.clone(),
+                scope: ObserveScope::Window,
+                include_screenshot: Some(false),
+                include_som: false,
+                include_ocr: false,
+                ocr_language: None,
+                max_uia_depth: 6,
+                max_image_width: 1280,
+                crop_rect: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(obs.data.mode, ControlMode::Independent);
     }
 }

@@ -31,7 +31,7 @@ function Msg([string]$zh, [string]$en) {
 }
 
 Write-Host '================================================================' -ForegroundColor Cyan
-Write-Host (Msg '  Antigravity Computer Use (v0.4 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.4 Preview) — One-Click Setup') -ForegroundColor Cyan
+Write-Host (Msg '  Antigravity Computer Use (v0.4.1 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.4.1 Preview) — One-Click Setup') -ForegroundColor Cyan
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -109,7 +109,7 @@ try {
 
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Green
-Write-Host (Msg '  配置完成！Antigravity Computer Use v0.4 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.4 Preview is ready') -ForegroundColor Green
+Write-Host (Msg '  配置完成！Antigravity Computer Use v0.4.1 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.4.1 Preview is ready') -ForegroundColor Green
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host (Msg "  安装目录 : $installedDir" "  Installed: $installedDir")
 Write-Host (Msg '  紧急停止 : Ctrl+Alt+Shift+Esc 或将鼠标甩至屏幕左上角' '  Stop Key : Ctrl+Alt+Shift+Esc or move mouse to top-left corner')

@@ -113,8 +113,24 @@ impl ActionAdapter for VisualForegroundAdapter {
                 button: MouseButton::Left,
                 double_click: false,
             },
-            ActionKind::ClickCoords { .. }
-            | ActionKind::DragCoords { .. }
+            ActionKind::ClickCoords {
+                point,
+                button,
+                double_click,
+            } => {
+                // Treat (0, 0) as a sentinel to click the resolved target center point.
+                let resolved_pt = if point.x == 0 && point.y == 0 {
+                    target.target_point
+                } else {
+                    *point
+                };
+                ActionKind::ClickCoords {
+                    point: resolved_pt,
+                    button: *button,
+                    double_click: *double_click,
+                }
+            }
+            ActionKind::DragCoords { .. }
             | ActionKind::SendHotkey { .. }
             | ActionKind::Scroll { .. } => action.clone(),
             ActionKind::Toggle { .. } | ActionKind::Select { .. } => ActionKind::ClickCoords {
