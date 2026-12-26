@@ -29,6 +29,22 @@
   | **前台协作模式（可选）** | 经用户本地显式授权的 `SendInput` 真实坐标点击、Unicode 中文/英文输入、滚动、拖拽与组合快捷键 | 支持通过**顶部悬浮条「切前台」**、**系统托盘「授权前台协作模式」**（支持会话前预授权与会话中热切换）或本地 Windows 弹窗确认启用；执行前台输入前自动将授权窗口前置，将真实鼠标甩到**屏幕左上角**、点击悬浮条**「急停」**或按全局急停热键（默认 `Ctrl+Alt+Shift+Esc`）立即暂停/停止，并可在托盘点击**「解除急停并恢复 AI」**。 |
   | **隔离模式（后续扩展边界）** | 已预留 `IsolationBackend` Trait 接口边界，供未来虚拟机/沙箱桌面扩展 | 当前 Preview 运行时明确返回 `unsupported_in_v1`。 |
 
+#### 操控模式详细说明：独立模式 vs 前台协作模式
+
+1. **独立模式（Independent Mode — 默认首选）**
+   - **工作原理**：优先走本机隔离浏览器 loopback CDP（调用 `launch_browser` 一键拉起临时 Profile 的 Edge / Chrome，绝不触碰你的日常浏览器数据），桌面应用则走经验证不抢焦点的 UIA / Win32 后台控件通道。
+   - **体验特点**：你可以继续自由移动真实鼠标、在 Antigravity 或其他软件中打字与复制粘贴，AI 操控**完全不抢前台焦点**；当目标窗口被遮挡时，自动在屏幕右下角弹出不抢焦点的「后台预览窗」呈现实时进度。
+   - **适用范围**：网页 DOM 浏览/填表/点击、内置白名单应用（`acu-test-app`、`notepad`、`explorer`、`calc`、`wordpad`、`mspaint`、`taskmgr`）以及你在 `%APPDATA%\antigravity-computer-use\allowlist.json` 中手动添加的受信任应用。
+   - **安全与拦截**：密码框严禁读取并自动纯黑遮罩；遇到无 UIA 的纯自绘画布、未验证控件或需要真实坐标/快捷键的操作时，服务端会明确返回 `requires_foreground` / `unverified_control_capability` 拦截并提示，**绝不静默降级到前台**；若运行时检测到任何意外抢焦点行为，自动熔断并暂停。
+
+2. **前台协作模式（Foreground Collaboration Mode — 本地显式授权）**
+   - **工作原理**：经你本地显式授权后，启用原生 `SendInput` 驱动真实坐标点击（左/右/中键与双击）、拖拽、滚轮、组合快捷键与 Unicode 中英文输入，突破后台通道限制，可操作任意可见桌面界面（纯自绘画布、设计软件、复杂第三方客户端等）。
+   - **3 种启用与热切换方式**：
+     1. **顶部悬浮控制条一键切换**：会话进行中直接点击屏幕顶部悬浮条的 **`切前台` / `切独立`**，零延迟实时切换（边框颜色同步在青蓝/主题色与橙色之间切换）；
+     2. **系统托盘预授权 / 切换**：右键任务栏右下角 `Antigravity AI` 图标，选择 **`授权前台协作模式`** 或 **`授权独立模式`**（支持在发起任务前预先授权，后续会话自动生效）；
+     3. **本地 Windows 弹窗确认**：未预授权时若任务请求前台模式，将弹出独立的本地 Windows 确认框，由你亲自点选确认（模型参数永远无法自行提权）。
+   - **安全护栏与急停恢复**：每次前台真实输入前自动确保已授权目标窗口位于前台，防止误点错窗；普通轻碰鼠标不会误触暂停，将鼠标甩到**屏幕左上角**、点击悬浮条 **`急停`** 或按下全局急停热键（默认 `Ctrl+Alt+Shift+Esc`，可在托盘切换 4 组热键）即可瞬间中止并自动重置回独立模式；急停后在托盘右键点击 **「解除急停并恢复 AI」** 即可重新恢复使用。
+
 - **多模态视觉、OCR 与隐私保护（`acu-windows-desktop`）**
   - 启动即启用 Per-Monitor DPI Awareness V2，内部统一虚拟桌面物理像素（支持 100%–200% 混合缩放与负坐标副屏）。
   - 使用 `PrintWindow(PW_RENDERFULLCONTENT)` 捕获目标窗口（窗口完全被遮挡时仍可清晰截屏），支持 Set-of-Mark（`SoM`）编号标注与动态 Windows OCR（`Windows.Media.Ocr`）语言包发现。
@@ -120,6 +136,16 @@ antigravity-computer-use/
   - **Independent (Default)**: Authorized loopback Browser CDP (Tier 1, one-click isolated Edge/Chrome via `launch_browser`) & verified non-focus-stealing UIA / Win32 control channels (Tier 2, extensible via `%APPDATA%\antigravity-computer-use\allowlist.json`). Preserves user mouse freedom, foreground window, keyboard focus, and clipboard; never auto-falls back to Foreground mode.
   - **Foreground Collaboration (Optional)**: Real `SendInput` click, Unicode typing, scroll, drag, and hotkeys. Can be enabled via the top Floating Control Bar (`Fg`/`Indep`), System Tray pre-authorization/live switch, or local Windows confirmation dialog; auto-brings the approved window to front before input, and halts immediately via top-left screen-corner failsafe, floating `Stop`, or customizable global hotkey (`Ctrl+Alt+Shift+Esc`), with one-click tray recovery (`Clear Emergency Stop & Resume AI`).
   - **Isolation (v2 Boundary)**: Documented trait boundary (`IsolationBackend`) for future VM / sandboxed desktop execution (`unsupported_in_v1` at runtime).
+
+#### Detailed Control Mode Guide: Independent vs Foreground Collaboration
+
+- **Independent Mode (Default, Non-Intrusive)**:
+  - Uses Tier 1 isolated loopback Browser CDP (`launch_browser` opens a temp Edge/Chrome profile without touching your personal browser) and Tier 2 verified non-focus-stealing UIA/Win32 channels (`acu-test-app`, `notepad`, `explorer`, `calc`, `wordpad`, `mspaint`, `taskmgr`, plus user-defined entries in `%APPDATA%\antigravity-computer-use\allowlist.json`).
+  - You keep full control of your real mouse, active window, keyboard focus, and clipboard; occluded targets render in a non-activating bottom-right Background Preview card. Any unsupported control or pure canvas is blocked cleanly (`requires_foreground` / `unverified_control_capability`) and **never** silently falls back to Foreground mode.
+- **Foreground Collaboration Mode (Explicit Local Consent)**:
+  - Uses native `SendInput` for real coordinate clicks, drags, scrolls, hotkeys, and Unicode text entry across any visible desktop surface (custom canvases, creative suites, legacy apps).
+  - Switch or authorize locally via **(1)** the top Floating Control Bar (`Fg` / `Indep`), **(2)** System Tray (`Authorize Foreground Mode` / `Authorize Independent Mode`, including pre-authorization before a session starts), or **(3)** the out-of-band native Windows confirmation dialog.
+  - Auto-foregrounds the approved target before real input; accidental mouse nudges will not pause the session — move your mouse firmly to the **top-left screen corner**, click floating **`Stop`**, or press the global Emergency Stop hotkey (`Ctrl+Alt+Shift+Esc` by default) to halt immediately and revert to Independent mode, then click **Clear Emergency Stop & Resume AI** in the tray whenever ready.
 
 - **Multimodal Vision, OCR & Privacy (`acu-windows-desktop`)**
   - Per-Monitor DPI Awareness V2 with virtual-desktop physical pixels (100%–200% mixed DPI & negative secondary monitor coordinates).
