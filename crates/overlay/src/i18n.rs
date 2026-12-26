@@ -175,6 +175,16 @@ impl UiLocale {
         }
     }
 
+    pub fn tray_clear_emergency_stop(self) -> &'static str {
+        match self {
+            Self::ZhHans => "解除急停并恢复 AI",
+            Self::ZhHant => "解除急停並恢復 AI",
+            Self::Ja => "緊急停止を解除して再開",
+            Self::Ko => "긴급 중지 해제 및 AI 재개",
+            Self::En => "Clear Emergency Stop & Resume AI",
+        }
+    }
+
     pub fn tray_emergency_stop(self, hotkey_label: &str) -> String {
         match self {
             Self::ZhHans => format!("紧急停止 ({hotkey_label})"),

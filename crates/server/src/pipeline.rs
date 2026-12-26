@@ -166,7 +166,8 @@ impl ComputerUseEngine {
                 }
             }
             LocalControlEventKind::ResumeRequested => {
-                info!("Local resume requested");
+                info!("Local resume requested (clears pause and emergency-stop latch)");
+                self.clear_emergency_latch_locally();
                 let mut guard = self.session.lock().unwrap();
                 if let Some(active) = guard.as_mut() {
                     if active.state.resume_locally().is_ok() {
@@ -2772,5 +2773,52 @@ mod tests {
         assert!(r2.replayed_from_idempotency_cache);
         assert_eq!(r2.status, OutcomeStatus::UnknownOutcome);
         assert_eq!(backend.state.lock().unwrap().apply_count, 1);
+    }
+
+    #[tokio::test]
+    async fn local_resume_clears_emergency_stop_latch() {
+        let (engine, _backend, _overlay) = make_headless_engine();
+        let listed = engine.list_windows(ListWindowsParams::default()).unwrap();
+        let win = &listed.data.windows[0];
+
+        // Trigger local Emergency Stop -> latches engine and blocks new sessions
+        engine.handle_local_control_event(LocalControlEvent {
+            kind: LocalControlEventKind::EmergencyStopTriggered {
+                source: "floating_control_bar".into(),
+            },
+        });
+
+        let blocked = engine
+            .start_session(StartSessionParams {
+                hwnd: win.identity.hwnd,
+                pid: win.identity.pid,
+                process_creation_time_100ns: win.identity.process_creation_time_100ns,
+                requested_mode: Some(ControlMode::Independent),
+                cdp_ws_url: None,
+                cdp_target_id: None,
+                show_cursor: true,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(blocked.code(), ErrorCode::EmergencyStopped);
+
+        // Local tray ResumeRequested clears the emergency latch so a new session can start
+        engine.handle_local_control_event(LocalControlEvent {
+            kind: LocalControlEventKind::ResumeRequested,
+        });
+
+        let started = engine
+            .start_session(StartSessionParams {
+                hwnd: win.identity.hwnd,
+                pid: win.identity.pid,
+                process_creation_time_100ns: win.identity.process_creation_time_100ns,
+                requested_mode: Some(ControlMode::Independent),
+                cdp_ws_url: None,
+                cdp_target_id: None,
+                show_cursor: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(started.effective_mode, ControlMode::Independent);
     }
 }

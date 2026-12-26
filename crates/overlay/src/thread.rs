@@ -224,6 +224,7 @@ struct GuiRuntime {
     animator: CursorAnimator,
     timer_running: bool,
     capture_hidden: bool,
+    emergency_latched: bool,
     pending_motion_waiter: Option<mpsc::SyncSender<()>>,
     tray: TrayController,
     hotkey: EmergencyHotkey,
@@ -384,7 +385,12 @@ impl GuiRuntime {
     }
 
     fn update_tray_tooltip(&self) {
-        let tip = UiLocale::system().tray_tooltip(self.state.mode, self.state.phase);
+        let display_phase = if self.emergency_latched {
+            CursorPhase::EmergencyStopped
+        } else {
+            self.state.phase
+        };
+        let tip = UiLocale::system().tray_tooltip(self.state.mode, display_phase);
         self.tray.update_tooltip(&tip);
     }
 
@@ -519,6 +525,7 @@ impl GuiRuntime {
 
     fn handle_emergency_stop(&mut self, source: &str) {
         let now = Instant::now();
+        self.emergency_latched = true;
         self.release_motion_waiter();
         self.animator.cancel_all();
         self.state.phase = CursorPhase::EmergencyStopped;
@@ -565,7 +572,12 @@ impl GuiRuntime {
                 self.render_frame(Instant::now());
             }
             LocalControlEventKind::ResumeRequested => {
-                if self.state.phase == CursorPhase::Paused {
+                let was_latched = self.emergency_latched;
+                self.emergency_latched = false;
+                if was_latched
+                    || self.state.phase == CursorPhase::Paused
+                    || self.state.phase == CursorPhase::EmergencyStopped
+                {
                     self.state.phase = CursorPhase::Idle;
                     self.state.pause_reason = None;
                     if let Ok(mut guard) = self.shared.latest_state.write() {
@@ -630,6 +642,7 @@ impl GuiRuntime {
         if let Some(action) = self.tray.show_context_menu(
             self.state.mode,
             self.state.phase,
+            self.emergency_latched,
             &hk_label,
             &self.settings,
         ) {
@@ -802,6 +815,7 @@ fn run_gui_thread(
         animator: CursorAnimator::new(),
         timer_running: false,
         capture_hidden: false,
+        emergency_latched: false,
         pending_motion_waiter: None,
         tray,
         hotkey,

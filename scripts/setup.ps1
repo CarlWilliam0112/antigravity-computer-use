@@ -68,7 +68,7 @@ $installedDir = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.gemini') 'con
 $installedExe = Join-Path $installedDir 'bin\computer-use.exe'
 
 Write-Host ''
-Write-Host (Msg '[3/4] 验证已安装 MCP 服务自检（8 个工具 / DPI V2 / stdio 洁净度）...' '[3/4] Running headless self-test on installed computer-use.exe...') -ForegroundColor Yellow
+Write-Host (Msg '[3/4] 验证已安装 MCP 服务自检（9 个工具 / DPI V2 / stdio 洁净度）...' '[3/4] Running headless self-test on installed computer-use.exe...') -ForegroundColor Yellow
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $installedExe
 $psi.Arguments = '--self-test-headless'

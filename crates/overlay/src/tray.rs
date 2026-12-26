@@ -166,6 +166,7 @@ impl TrayController {
         &self,
         current_mode: ControlMode,
         current_phase: CursorPhase,
+        emergency_latched: bool,
         hotkey_label: &str,
         settings: &OverlaySettings,
     ) -> Option<TrayAction> {
@@ -175,7 +176,12 @@ impl TrayController {
             };
             let locale = UiLocale::system();
 
-            let header = locale.tray_header(current_mode, current_phase);
+            let display_phase = if emergency_latched {
+                CursorPhase::EmergencyStopped
+            } else {
+                current_phase
+            };
+            let header = locale.tray_header(current_mode, display_phase);
             append_menu_item(hmenu, MF_STRING | MF_GRAYED, 0, &header);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
@@ -204,24 +210,24 @@ impl TrayController {
             );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
-            let pause_flags = if current_phase == CursorPhase::Paused {
+            let pause_flags = if current_phase == CursorPhase::Paused || emergency_latched {
                 MF_STRING | MF_GRAYED
             } else {
                 MF_STRING
             };
-            let resume_flags = if current_phase == CursorPhase::Paused {
+            let resume_flags = if current_phase == CursorPhase::Paused || emergency_latched {
                 MF_STRING
             } else {
                 MF_STRING | MF_GRAYED
+            };
+            let resume_label = if emergency_latched {
+                locale.tray_clear_emergency_stop()
+            } else {
+                locale.tray_resume()
             };
 
             append_menu_item(hmenu, pause_flags, CMD_PAUSE as usize, locale.tray_pause());
-            append_menu_item(
-                hmenu,
-                resume_flags,
-                CMD_RESUME as usize,
-                locale.tray_resume(),
-            );
+            append_menu_item(hmenu, resume_flags, CMD_RESUME as usize, resume_label);
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
             // Floating control bar toggle
