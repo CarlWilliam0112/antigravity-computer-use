@@ -1,81 +1,70 @@
-# Antigravity Computer Use (Windows / Rust)
+# Antigravity Computer Use（Windows / Rust）
 
-> A safe, observable Windows 11 desktop & browser automation MCP plugin for **Google Antigravity**, built in Rust with an **independent visible AI cursor**, strict input isolation, hybrid routing (CDP / UIA / Foreground Collaboration), and closed-loop verification.
+**[简体中文](#简体中文说明) | [English](#english-documentation)**
+
+> 面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控 MCP 插件（Rust 原生实现）。提供**独立可见的青蓝色 AI 光标**、严格输入隔离、混合式路由（CDP / UIA / 前台协作）与闭环验证能力。
+>
+> 当前版本：**`v0.2.0-preview`（v0.2 Preview）**
 
 ---
 
-## Key Features
+## 简体中文说明
 
-- **Independent Visible AI Cursor (`acu-overlay`)**
-  - Dedicated Win32 GUI thread rendering a premultiplied-alpha cyan-blue AI pointer with dark stroke, `"AI"` badge, smooth cubic ease-out motion, target bounding-box glow, click ripple, and status feedback (`Verified`, `Failed`, `Paused`, `ApiDocked`, `EmergencyStopped`).
-  - Per-monitor click-through non-activating topmost overlays (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) excluded from captures via `WDA_EXCLUDEFROMCAPTURE` (with hide + `DwmFlush` fallback).
-  - Non-activating `"后台 / Background"` thumbnail preview window when the target app is occluded — never draws misleading clicks on top of occluding windows.
-  - Local system tray menu + global Emergency Stop hotkey (`Ctrl+Alt+Shift+Esc`) and top-left screen-corner failsafe in Foreground mode.
+### 核心特性
 
-- **Strict Control Modes (Server-Enforced)**
-  | Mode | Execution Path | Guarantees |
+- **独立可见的 AI 虚拟光标（`acu-overlay`）**
+  - 独立 Win32 GUI 线程绘制预乘 Alpha 青蓝色 AI 指针、深色描边与 `"AI"` 徽章，支持平滑缓动移动、目标边界高亮、点击波纹，以及 `Verified`（勾号）/ `Failed`（警示）/ `Paused`（暂停）/ `ApiDocked`（停靠）/ `EmergencyStopped`（急停）全阶段反馈。
+  - 每台显示器创建透明、无边框、置顶、不抢焦点的点击穿透覆盖层（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`），通过 `WDA_EXCLUDEFROMCAPTURE`（含隐藏 + `DwmFlush` 回退）保证模型截图不包含 AI 光标。
+  - 目标窗口被遮挡时，在不抢焦点的 `"后台 / Background"` 缩略图预览窗中展示目标画面与 AI 光标，绝不在遮挡窗口上绘制误导性点击。
+  - 提供系统托盘本地控制菜单、全局紧急停止热键（`Ctrl+Alt+Shift+Esc`），以及前台协作模式下的**屏幕左上角强制急停保护**（避免轻碰鼠标误触暂停）。
+
+- **服务端强制执行的三种操控模式**
+  | 模式 | 执行路径 | 安全保障 |
   |---|---|---|
-  | **Independent (Default)** | Authorized loopback Browser CDP (Tier 1) & verified non-focus-stealing UIA / Win32 control channels (Tier 2) | Preserves user mouse cursor, foreground window, keyboard focus, and clipboard. Never auto-falls back to Foreground mode. |
-  | **Foreground Collaboration (Optional)** | Real `SendInput` click, Unicode typing, scroll, drag, and hotkeys | Requires explicit local Windows authorization dialog; auto-brings approved window to front; stops immediately on top-left corner failsafe or `Ctrl+Alt+Shift+Esc`. |
-  | **Isolation (v2 Boundary)** | Documented trait boundary (`IsolationBackend`) for future VM / sandboxed desktop execution | Returns `unsupported_in_v1` cleanly at runtime. |
+  | **独立模式（默认）** | 授权的本机 loopback 浏览器 CDP（Tier 1）+ 经验证不抢焦点的 UIA / Win32 后台控件通道（Tier 2） | 完整保留用户的真实鼠标指针、前台窗口、键盘焦点与剪贴板；无法保证时明确拦截，**绝不自动降级到前台**。 |
+  | **前台协作模式（可选）** | 经用户本地显式授权的 `SendInput` 点击、Unicode 文本输入、滚动、拖拽与快捷键 | 必须由用户在本地 Windows 弹窗中点击确认后启用，自动将授权窗口前置；将真实鼠标甩到**屏幕左上角**或按 **`Ctrl+Alt+Shift+Esc`** 立即暂停/停止。 |
+  | **隔离模式（后续扩展边界）** | 已预留 `IsolationBackend` Trait 接口边界，供未来虚拟机/沙箱桌面扩展 | 当前 v0.2 Preview 运行时明确返回 `unsupported_in_v1`。 |
 
-- **Multimodal Vision, OCR & Privacy (`acu-windows-desktop`)**
-  - Per-Monitor DPI Awareness V2 with virtual-desktop physical pixels (supports mixed DPI 100%–200% and negative secondary monitor coordinates).
-  - `PrintWindow(PW_RENDERFULLCONTENT)` window capture (works even when target window is occluded), Set-of-Mark (`SoM`) numeric badges, and dynamic `Windows.Media.Ocr` language discovery.
-  - Password fields (`is_password` / `ES_PASSWORD`) are never read and are masked with solid black boxes before screenshots enter model context. Zero disk persistence of screenshots or inputs by default.
-  - All observations are wrapped in `UntrustedObservationEnvelope` (`untrusted_screen_data: true`) for prompt-injection defense.
+- **多模态视觉、OCR 与隐私保护（`acu-windows-desktop`）**
+  - 启动即启用 Per-Monitor DPI Awareness V2，内部统一虚拟桌面物理像素（支持 100%–200% 混合缩放与负坐标副屏）。
+  - 使用 `PrintWindow(PW_RENDERFULLCONTENT)` 捕获目标窗口（窗口完全被遮挡时仍可清晰截屏），支持 Set-of-Mark（`SoM`）编号标注与动态 Windows OCR（`Windows.Media.Ocr`）语言包发现。
+  - 密码框（`is_password` / `ES_PASSWORD`）**绝不读取文本值**，且在发送给模型前自动用纯黑矩形遮罩；截图与输入内容默认仅存内存、不落盘。
+  - 所有观测数据均使用 `UntrustedObservationEnvelope`（`untrusted_screen_data: true`）包装，防御页面或文档内的提示词注入。
 
-- **8 MCP Tools (`rmcp` stdio)**
+- **8 个标准 MCP 工具（`rmcp` stdio）**
   - `list_windows` · `start_session` · `observe` · `point_at` · `act` · `wait_for` · `stop_session` · `verify_image_pipeline`
 
 ---
 
-## Architecture (6-Crate Cargo Workspace)
+### 快速安装与使用（Windows 11 x64）
 
-```text
-antigravity-computer-use/
-├── crates/
-│   ├── core/              # Pure Rust contracts, geometry/DPI math, policy & allowlist, session & idempotency
-│   ├── overlay/           # Win32 layered AI cursor, occlusion preview, system tray, emergency-stop hotkey
-│   ├── windows-desktop/   # DPI V2, UIA COM MTA worker, PrintWindow capture, Windows OCR, SoM, Foreground SendInput
-│   ├── adapters/          # 4-tier HybridRouter & authorized loopback CDP browser adapter
-│   ├── server/            # rmcp stdio MCP server (computer-use.exe) & 7-step closed-loop pipeline
-│   └── test-app/          # Native Win32 Per-Monitor V2 test harness (acu-test-app.exe) with pure-canvas panel
-├── plugin/                # Antigravity plugin manifest, mcp_config.json, SKILL.md, AGENTS.md, SVG logo
-├── scripts/               # PowerShell 5.1 package/install/uninstall & live acceptance test scripts
-└── docs/                  # Implementation plan, live acceptance report & compatibility matrix
-```
+#### 方式一：直接下载预编译 Release（推荐）
+1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.2.0-preview-windows-x64.zip`。
+2. 解压后，在解压目录运行一键安装脚本（会自动解析本机精确绝对路径并复制到 `%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`，**不会修改 `config.json` 或任何 Antigravity 本体文件**）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install-plugin.ps1 -Force
+   ```
+3. 在 Antigravity 的 **插件 / Customizations** 中确认 **Computer Use (Windows)** 与 MCP 服务 `acu`（8 个工具）处于启用状态即可开始使用。
 
----
-
-## Quick Start (Windows 11 x64)
-
-### Prerequisites
-- Windows 11 x64
-- Rust stable (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools (Windows 10/11 SDK)
-
-### Build, Test & Install into Antigravity
+#### 方式二：从源码编译安装
+前置要求：Windows 11 x64、Rust 稳定版（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools（Windows 10/11 SDK）。
 
 ```powershell
-# 1. Run format check, clippy, and workspace unit/integration tests
+# 1. 格式检查、Clippy 与全工作区自动化测试
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 2. Build release binaries, package dist/, and install to ~/.gemini/config/plugins/antigravity-computer-use
+# 2. 编译 Release、打包并安装到 Antigravity 插件目录
 powershell -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1 -Build -Force
 ```
 
-> **Note:** Installing uses Antigravity's official local plugin discovery directory (`%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`) without modifying `config.json` or any Antigravity binaries. To uninstall at any time:
->
-> ```powershell
-> powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-plugin.ps1 -StopRunningServer
-> ```
+#### 卸载插件
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-plugin.ps1 -StopRunningServer
+```
 
-### Optional: Background Browser Control via Authorized CDP
-
-To operate Microsoft Edge or Chrome in **Independent Mode** (background DOM automation without stealing focus or mouse):
-
+#### 可选：开启独立调试端口体验“后台无焦点浏览器操控”
 ```powershell
 & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" `
   --remote-debugging-port=9222 `
@@ -84,15 +73,68 @@ To operate Microsoft Edge or Chrome in **Independent Mode** (background DOM auto
 
 ---
 
-## Verification & Documentation
+### 工程结构（6-Crate Cargo Workspace）
 
-- [Implementation Plan & Architecture](docs/IMPLEMENTATION_PLAN.md)
-- [Live Windows 11 Acceptance Report](docs/ACCEPTANCE_REPORT.md) — **11/11 live acceptance checks** & **20/20 consecutive dual-app isolation runs** (`0` focus leaks, `0` activations, `0` cursor interference)
-- [Application Compatibility Matrix](docs/COMPATIBILITY_MATRIX.md)
+```text
+antigravity-computer-use/
+├── crates/
+│   ├── core/              # 纯 Rust 契约、多屏/DPI 坐标映射、权限策略与白名单、会话与幂等账本
+│   ├── overlay/           # Win32 分层 AI 光标、遮挡“后台”预览窗、系统托盘与全局急停热键
+│   ├── windows-desktop/   # DPI V2、COM MTA UIA 工作线程、PrintWindow 截屏、Windows OCR、SoM、前台 SendInput
+│   ├── adapters/          # 4 级混合路由器（HybridRouter）与本机授权 CDP 浏览器适配器
+│   ├── server/            # rmcp stdio MCP 服务（computer-use.exe）与 7 步闭环执行管道
+│   └── test-app/          # 原生 Win32 Per-Monitor V2 测试应用（acu-test-app.exe，含无 UIA 纯画布）
+├── plugin/                # Antigravity 插件清单、mcp_config.json、SKILL.md、AGENTS.md、SVG 图标
+├── scripts/               # PowerShell 5.1 打包/安装/卸载脚本与真实桌面验收脚本
+└── docs/                  # 详细架构实施计划、真实桌面验收报告与兼容性矩阵
+```
 
-## Privacy Notice
+### 验收文档与隐私说明
 
-Screenshots and UI element observations returned by `observe` enter the active Antigravity model context and may leave your local machine depending on your configured model provider. Keep sessions scoped to authorized target windows, and note that password fields are automatically blocked and redacted.
+- [详细实施计划与架构设计](docs/IMPLEMENTATION_PLAN.md)
+- [Windows 11 实测验收报告](docs/ACCEPTANCE_REPORT.md) — **11/11 项真实交互桌面验收通过**，双应用输入隔离连续 **20/20 次** 零焦点漂移、零激活、零真实鼠标干扰
+- [应用兼容性矩阵](docs/COMPATIBILITY_MATRIX.md)
+- **隐私提示**：`observe` 返回的窗口截图与界面控件摘要会进入当前 Antigravity 对话模型上下文（并可能根据你所选的模型服务离开本机）；请仅对已授权的目标窗口开启会话，密码框会自动屏蔽并做黑框遮罩。
+
+### 意见反馈与联系作者
+
+在使用过程中如有任何建议、意见或问题反馈，欢迎通过邮箱 **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** 与我联系，或在 GitHub Issues 中提交反馈！
+
+---
+
+## English Documentation
+
+### Key Features
+
+- **Independent Visible AI Cursor (`acu-overlay`)**
+  - Dedicated Win32 GUI thread rendering a premultiplied-alpha cyan-blue AI pointer with dark stroke, `"AI"` badge, smooth cubic ease-out motion, target bounding-box glow, click ripple, and phase feedback (`Verified`, `Failed`, `Paused`, `ApiDocked`, `EmergencyStopped`).
+  - Per-monitor click-through non-activating topmost overlays (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) excluded from captures via `WDA_EXCLUDEFROMCAPTURE` (with hide + `DwmFlush` fallback).
+  - Non-activating `"后台 / Background"` thumbnail preview window when the target app is occluded — never draws misleading clicks on top of occluding windows.
+  - Local system tray menu, global Emergency Stop hotkey (`Ctrl+Alt+Shift+Esc`), and top-left screen-corner failsafe in Foreground Collaboration mode.
+
+- **Strict Control Modes (Server-Enforced)**
+  - **Independent (Default)**: Authorized loopback Browser CDP (Tier 1) & verified non-focus-stealing UIA / Win32 control channels (Tier 2). Preserves user mouse cursor, foreground window, keyboard focus, and clipboard; never auto-falls back to Foreground mode.
+  - **Foreground Collaboration (Optional)**: Real `SendInput` click, Unicode typing, scroll, drag, and hotkeys. Requires explicit local Windows authorization dialog, auto-brings approved window to front, and halts immediately via top-left screen-corner failsafe or `Ctrl+Alt+Shift+Esc`.
+  - **Isolation (v2 Boundary)**: Documented trait boundary (`IsolationBackend`) for future VM / sandboxed desktop execution (`unsupported_in_v1` at runtime).
+
+- **Multimodal Vision, OCR & Privacy (`acu-windows-desktop`)**
+  - Per-Monitor DPI Awareness V2 with virtual-desktop physical pixels (100%–200% mixed DPI & negative secondary monitor coordinates).
+  - `PrintWindow(PW_RENDERFULLCONTENT)` capture (works even on occluded windows), Set-of-Mark (`SoM`) badges, dynamic `Windows.Media.Ocr` language discovery, mandatory password non-read & solid-black masking, RAM-only captures by default, and `UntrustedObservationEnvelope` prompt-injection defense.
+
+### Quick Start (Windows 11 x64)
+
+Download `antigravity-computer-use-v0.2.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and run `install-plugin.ps1 -Force`, or build from source:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+powershell -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1 -Build -Force
+```
+
+### Feedback & Contact
+
+If you have any suggestions, feedback, or issues while using this plugin, please contact me at **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** or open a GitHub Issue.
 
 ## License
 

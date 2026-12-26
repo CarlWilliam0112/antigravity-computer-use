@@ -66,7 +66,12 @@ if ([string]::IsNullOrWhiteSpace($PluginsRoot)) {
 $PluginsRoot = [System.IO.Path]::GetFullPath($PluginsRoot)
 
 if ([string]::IsNullOrWhiteSpace($SourceDir)) {
-    $SourceDir = Join-Path (Join-Path $repoRoot 'dist') 'antigravity-computer-use'
+    $siblingBundle = Join-Path $PSScriptRoot 'antigravity-computer-use'
+    if (Test-Path -LiteralPath (Join-Path $siblingBundle 'plugin.json') -PathType Leaf) {
+        $SourceDir = $siblingBundle
+    } else {
+        $SourceDir = Join-Path (Join-Path $repoRoot 'dist') 'antigravity-computer-use'
+    }
 }
 $SourceDir = [System.IO.Path]::GetFullPath($SourceDir)
 

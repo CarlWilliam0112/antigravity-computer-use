@@ -1,4 +1,10 @@
-# Antigravity Computer Use Plugin (Windows 11 x64)
+# Antigravity Computer Use Plugin (Windows 11 x64) / Windows 桌面操控插件 (`v0.2.0-preview`)
+
+> **中文简介**：面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控插件（Rust 原生实现）。提供独立可见的青蓝色 AI 光标、默认不抢焦点的独立模式、本地授权的前台协作模式（支持屏幕左上角急停与 `Ctrl+Alt+Shift+Esc` 全局急停）以及密码框自动遮罩与防提示词注入保护。
+>
+> **意见反馈 / Feedback**：在使用过程中如有任何建议或问题，欢迎通过邮箱 **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** 与我联系，或在 [GitHub Issues](https://github.com/CarlWilliam0112/antigravity-computer-use/issues) 反馈。
+
+---
 
 Safe, observable Windows desktop and browser automation for **Google Antigravity** powered by a native Rust MCP server (`computer-use.exe`).
 
@@ -11,7 +17,7 @@ Instead of hijacking your mouse and keyboard, `antigravity-computer-use` draws a
 - **Independent Visible AI Cursor:** Per-monitor transparent, non-activating click-through overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) with smooth easing, target highlight, click ripple, status indicators, and a non-activating background preview (`后台`) when the target window is occluded.
 - **Server-Enforced Safety Modes:**
   - **Independent Mode (default):** App API, user-authorized browser CDP target page, and verified non-focus-stealing UIA patterns only. Never auto-falls back to Foreground mode.
-  - **Foreground Collaboration Mode (opt-in):** Enabled only by explicit local user authorization for canvas-only apps, system hotkeys, or coordinate clicks/drags; pauses immediately if you move the mouse or press keys.
+  - **Foreground Collaboration Mode (opt-in):** Enabled only by explicit local user authorization for canvas-only apps, system hotkeys, Unicode typing, or coordinate clicks/drags; auto-brings the approved window to front and pauses immediately via the top-left screen-corner failsafe or global `Ctrl+Alt+Shift+Esc` emergency-stop hotkey.
 - **Hybrid Routing & Closed-Loop Verification:** Separates Locate from Act, verifies post-conditions (`verified`, `blocked`, `stale_state`, `failed`, `unknown_outcome`), enforces idempotency (`action_id`), and never auto-retries `unknown_outcome` on side-effect actions.
 - **Local Safety Controls:** System tray menu (**Authorize / Pause / Resume / Emergency Stop**) and an independent global emergency-stop hotkey (default `Ctrl+Alt+Shift+Escape`, with conflict detection).
 - **Reuses Your Antigravity Model:** No separate LLM API key required; screenshots returned via MCP image content flow directly into Antigravity's multimodal model.
