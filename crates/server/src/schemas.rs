@@ -3,7 +3,7 @@
 use acu_core::{
     ActionKind, ControlMode, CursorVisibility, ElementLocator, ErrorCode, ImageMapping,
     MonitorInfo, OcrResult, PhysicalPoint, PhysicalRect, SessionStatus, UiElement,
-    VerificationExpectation, WindowInfo, WindowOcclusion,
+    VerificationExpectation, WindowIdentity, WindowInfo, WindowOcclusion,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,10 @@ pub struct ObserveParams {
     /// Maximum encoded screenshot width in pixels (320..=1920, default: 1280).
     #[serde(default = "default_max_image_width")]
     pub max_image_width: u32,
+    /// Optional virtual-desktop physical pixel rectangle to crop and zoom at high resolution
+    /// before scaling (preserves exact coordinate mapping and mandatory password redaction).
+    #[serde(default)]
+    pub crop_rect: Option<PhysicalRect>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -305,6 +309,38 @@ pub struct VerifyImagePipelineOutput {
     pub shape_count: usize,
     pub answer_sha256: String,
     pub instruction: String,
+}
+
+// ============================================================================
+// Tool 9: launch_browser
+// ============================================================================
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchBrowserParams {
+    /// Browser preference: `"auto"` (default, prefers Edge then Chrome), `"edge"`, or `"chrome"`.
+    #[serde(default)]
+    pub browser: Option<String>,
+    /// Optional initial URL (`http://`, `https://`, or `about:blank` only).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Optional isolated profile tag under `%TEMP%` (never touches your personal browser profile).
+    #[serde(default)]
+    pub profile_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchBrowserOutput {
+    pub browser: String,
+    pub pid: u32,
+    pub port: u16,
+    pub profile_dir: String,
+    pub window_identity: Option<WindowIdentity>,
+    pub window_title: Option<String>,
+    pub cdp_ws_url: String,
+    pub cdp_target_id: String,
+    pub page_url: String,
+    pub page_title: String,
+    pub next_step_hint: String,
 }
 
 // ============================================================================

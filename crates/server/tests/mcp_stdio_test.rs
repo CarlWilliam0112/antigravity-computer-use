@@ -92,6 +92,7 @@ fn stdio_mcp_protocol_all_8_tools_and_image_pipeline() {
         "wait_for",
         "stop_session",
         "verify_image_pipeline",
+        "launch_browser",
     ] {
         assert!(
             names.contains(&expected),

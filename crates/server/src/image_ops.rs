@@ -7,7 +7,8 @@
 //! Zero disk I/O is performed anywhere in this module.
 
 use acu_core::{
-    CaptureFrame, ImageMapping, PhysicalPoint, PhysicalRect, PreviewSnapshot, UiElement, UiRole,
+    CaptureFrame, ElementSource, ImageMapping, PhysicalPoint, PhysicalRect, PreviewSnapshot,
+    UiElement, UiRole,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use image::{imageops::FilterType, ImageBuffer, ImageFormat, Rgba};
@@ -23,22 +24,24 @@ pub struct ProcessedScreenshot {
 
 /// Process a raw `CaptureFrame` purely in memory:
 /// 1. Redact every `is_password == true` element rectangle with opaque black boxes.
-/// 2. Optionally downscale to `max_image_width` preserving aspect ratio.
-/// 3. Optionally draw Set-of-Mark numeric tags on interactive non-password elements
-///    (and populate `som_id` on `elements`).
-/// 4. Encode directly to PNG in RAM and base64-encode for MCP `Content::image`.
+/// 2. Optionally crop to `crop_rect` (clamped to `frame.capture_origin`) for high-res zoom.
+/// 3. Optionally downscale to `max_image_width` preserving aspect ratio.
+/// 4. Optionally draw Set-of-Mark numeric tags on interactive non-password UIA/CDP (cyan)
+///    and OCR text (amber) elements (and populate `som_id` on `elements`).
+/// 5. Encode directly to PNG in RAM and base64-encode for MCP `Content::image`.
 pub fn process_observation_screenshot(
     frame: &CaptureFrame,
     elements: &mut [UiElement],
     include_som: bool,
     max_image_width: u32,
+    crop_rect: Option<PhysicalRect>,
 ) -> anyhow::Result<ProcessedScreenshot> {
     let clamped_max_w = max_image_width.clamp(320, 1920);
     let mut img = rgba_buffer_from_frame(frame)?;
 
     let full_mapping = ImageMapping::direct(frame.capture_origin, frame.width, frame.height);
 
-    // Step 1: Mandatory password redaction BEFORE any downscaling or SoM drawing.
+    // Step 1: Mandatory password redaction BEFORE any cropping, downscaling, or SoM drawing.
     let mut redacted_regions_count = 0usize;
     for el in elements.iter() {
         if el.is_password && !el.bounds.is_empty() {
@@ -49,23 +52,42 @@ pub fn process_observation_screenshot(
         }
     }
 
-    // Step 2: Optional aspect-preserving downscale.
-    let (out_w, out_h) = if frame.width > clamped_max_w && frame.width > 0 {
-        let ratio = clamped_max_w as f64 / frame.width as f64;
-        let nh = ((frame.height as f64 * ratio).round() as u32).max(1);
+    // Step 1.5: Optional localized high-resolution zoom crop.
+    let mut effective_origin = frame.capture_origin;
+    if let Some(req_crop) = crop_rect {
+        if let Some(phys_crop) = req_crop.intersect(&frame.capture_origin) {
+            let img_crop = full_mapping.physical_rect_to_image(phys_crop);
+            let cx = img_crop.left.clamp(0, img.width().saturating_sub(1) as i32) as u32;
+            let cy = img_crop.top.clamp(0, img.height().saturating_sub(1) as i32) as u32;
+            let cw = (img_crop.width().max(0) as u32).min(img.width().saturating_sub(cx));
+            let ch = (img_crop.height().max(0) as u32).min(img.height().saturating_sub(cy));
+            if cw >= 16 && ch >= 16 {
+                img = image::imageops::crop_imm(&img, cx, cy, cw, ch).to_image();
+                effective_origin = phys_crop;
+            }
+        }
+    }
+
+    // Step 2: Optional aspect-preserving downscale (or keep crisp native crop size).
+    let src_w = img.width().max(1);
+    let src_h = img.height().max(1);
+    let (out_w, out_h) = if src_w > clamped_max_w {
+        let ratio = clamped_max_w as f64 / src_w as f64;
+        let nh = ((src_h as f64 * ratio).round() as u32).max(1);
         (clamped_max_w, nh)
     } else {
-        (frame.width.max(1), frame.height.max(1))
+        (src_w, src_h)
     };
 
     if out_w != img.width() || out_h != img.height() {
         img = image::imageops::resize(&img, out_w, out_h, FilterType::Triangle);
     }
 
-    let image_mapping = ImageMapping::direct(frame.capture_origin, out_w, out_h);
+    let image_mapping = ImageMapping::direct(effective_origin, out_w, out_h);
 
     // Step 3: Optional Set-of-Mark annotation (never tags password fields; never collides with
-    // pre-assigned IDs from UIA/CDP; skips passive non-interactive Window/Text/ScrollBar/Pane labels).
+    // pre-assigned IDs from UIA/CDP; supports OCR text elements with distinct amber badges;
+    // skips passive non-interactive UIA Window/Text/ScrollBar/Pane labels).
     let mut som_count = 0usize;
     if include_som {
         let mut used_ids: HashSet<u32> = HashSet::new();
@@ -76,7 +98,12 @@ pub fn process_observation_screenshot(
                 el.som_id = None;
                 continue;
             }
-            if el.som_id.is_none()
+            if el.bounds.intersect(&effective_origin).is_none() {
+                continue;
+            }
+            let is_ocr = el.source == ElementSource::Ocr;
+            if !is_ocr
+                && el.som_id.is_none()
                 && el.supported_patterns.is_empty()
                 && matches!(
                     el.role,
@@ -102,7 +129,12 @@ pub fn process_observation_screenshot(
 
             let rect = image_mapping.physical_rect_to_image(el.bounds);
             if rect.width() >= 4 && rect.height() >= 4 {
-                stroke_rect(&mut img, rect, 2, Rgba([0, 212, 255, 255]));
+                let border_color = if is_ocr {
+                    Rgba([245, 158, 11, 255]) // warm amber for OCR SoM targets
+                } else {
+                    Rgba([0, 212, 255, 255]) // cyan for UIA/CDP targets
+                };
+                stroke_rect(&mut img, rect, 2, border_color);
                 draw_som_badge(&mut img, rect.left, rect.top, som_id);
                 som_count += 1;
             }
@@ -389,7 +421,8 @@ mod tests {
             },
         ];
 
-        let processed = process_observation_screenshot(&frame, &mut elements, true, 1280).unwrap();
+        let processed =
+            process_observation_screenshot(&frame, &mut elements, true, 1280, None).unwrap();
         assert_eq!(processed.redacted_regions_count, 1);
         assert_eq!(processed.som_count, 1);
         assert_eq!(elements[0].som_id, Some(1));
@@ -455,7 +488,8 @@ mod tests {
             make_el("canvas", UiRole::Custom, None, vec![], 90),
         ];
 
-        let processed = process_observation_screenshot(&frame, &mut elements, true, 1280).unwrap();
+        let processed =
+            process_observation_screenshot(&frame, &mut elements, true, 1280, None).unwrap();
         assert_eq!(processed.som_count, 3);
         assert_eq!(elements[0].som_id, None); // passive Window skipped
         assert_eq!(elements[1].som_id, Some(1)); // preserved pre-assigned 1
@@ -466,5 +500,75 @@ mod tests {
         let assigned: Vec<u32> = elements.iter().filter_map(|e| e.som_id).collect();
         let unique: HashSet<u32> = assigned.iter().copied().collect();
         assert_eq!(assigned.len(), unique.len(), "SoM IDs must never collide");
+    }
+
+    #[test]
+    fn crop_rect_and_ocr_som_preserve_mapping_and_password_redaction() {
+        let w = 400u32;
+        let h = 300u32;
+        let frame = CaptureFrame {
+            width: w,
+            height: h,
+            rgba_pixels: vec![220u8; (w * h * 4) as usize],
+            capture_origin: PhysicalRect::new(100, 200, 500, 500),
+            frame_hash_sha256: [3u8; 32],
+            used_overlay_hide_fallback: false,
+            capture_method: CaptureMethod::PrintWindowRenderFullContent,
+        };
+        let mut elements = vec![
+            UiElement {
+                element_id: "ocr_0".into(),
+                som_id: None,
+                source: ElementSource::Ocr,
+                role: UiRole::Text,
+                name: "Create repository".into(),
+                automation_id: None,
+                class_name: Some("OcrLine".into()),
+                uia_runtime_id: None,
+                cdp_backend_node_id: None,
+                bounds: PhysicalRect::new(220, 260, 340, 290),
+                enabled: true,
+                offscreen: false,
+                is_password: false,
+                value_preview: None,
+                state_flags: vec!["ocr_som".into()],
+                supported_patterns: vec![],
+            },
+            UiElement {
+                element_id: "uia_pwd".into(),
+                som_id: None,
+                source: ElementSource::Uia,
+                role: UiRole::Edit,
+                name: "Password".into(),
+                automation_id: None,
+                class_name: None,
+                uia_runtime_id: None,
+                cdp_backend_node_id: None,
+                bounds: PhysicalRect::new(220, 310, 340, 340),
+                enabled: true,
+                offscreen: false,
+                is_password: true,
+                value_preview: None,
+                state_flags: vec![],
+                supported_patterns: vec![],
+            },
+        ];
+
+        let crop = PhysicalRect::new(200, 240, 400, 380);
+        let processed =
+            process_observation_screenshot(&frame, &mut elements, true, 1280, Some(crop)).unwrap();
+        assert_eq!(processed.image_mapping.capture_origin, crop);
+        assert_eq!(processed.image_mapping.image_width, 200);
+        assert_eq!(processed.image_mapping.image_height, 140);
+        assert_eq!(processed.redacted_regions_count, 1);
+        assert_eq!(processed.som_count, 1);
+        assert_eq!(elements[0].som_id, Some(1));
+        assert_eq!(elements[1].som_id, None);
+
+        let mapped = processed
+            .image_mapping
+            .image_to_physical_checked(80.0, 35.0)
+            .unwrap();
+        assert_eq!(mapped, PhysicalPoint::new(280, 275));
     }
 }

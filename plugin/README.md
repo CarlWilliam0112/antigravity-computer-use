@@ -1,4 +1,4 @@
-# Antigravity Computer Use Plugin (Windows 11 x64) / Windows 桌面操控插件 (`v0.3.0-preview`)
+# Antigravity Computer Use Plugin (Windows 11 x64) / Windows 桌面操控插件 (`v0.4.0-preview`)
 
 > **中文简介**：面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控插件（Rust 原生实现）。提供**类 macOS 风格独立可见 AI 光标**、原生 Windows 系统高清字体与全界面系统语言自适应、默认不抢焦点的独立模式、本地授权的前台协作模式（支持屏幕左上角急停与 `Ctrl+Alt+Shift+Esc` 全局急停）以及密码框自动遮罩与防提示词注入保护。
 >

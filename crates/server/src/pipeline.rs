@@ -4,20 +4,20 @@
 use crate::headless::BackendActionAdapter;
 use crate::image_ops::{build_preview_snapshot, process_observation_screenshot};
 use crate::schemas::{
-    ActParams, CapabilitySummary, FrameIntegrityReport, ListWindowsData, ListWindowsParams,
-    ObserveData, ObserveParams, ObserveScope, PointAtOutput, PointAtParams, StartSessionOutput,
-    StartSessionParams, StopSessionOutput, StopSessionParams, WaitCondition, WaitForOutput,
-    WaitForParams,
+    ActParams, CapabilitySummary, FrameIntegrityReport, LaunchBrowserOutput, LaunchBrowserParams,
+    ListWindowsData, ListWindowsParams, ObserveData, ObserveParams, ObserveScope, PointAtOutput,
+    PointAtParams, StartSessionOutput, StartSessionParams, StopSessionOutput, StopSessionParams,
+    WaitCondition, WaitForOutput, WaitForParams,
 };
 use crate::verify_image::hex_lower;
 use acu_core::{
     enforce_password_redaction, sanitize_untrusted_text, ActionAdapter, ActionKind, ActionResult,
     ActionTier, AcuError, CdpBinding, ControlMode, CursorPhase, CursorVisibility, DesktopBackend,
-    ElementLocator, ErrorCode, HighImpactKind, IdempotencyStore, ImageMapping, LocalControlEvent,
-    LocalControlEventKind, LocatedTarget, OutcomeStatus, OverlayController, PhysicalPoint,
-    PhysicalRect, PolicyDecision, PolicyEngine, SessionConfig, SessionState, SessionStatus,
-    UiElement, UiPattern, UntrustedObservationEnvelope, VerificationExpectation,
-    VirtualCursorState, WindowIdentity, WindowInfo, WindowOcclusion,
+    ElementLocator, ElementSource, ErrorCode, HighImpactKind, IdempotencyStore, ImageMapping,
+    LocalControlEvent, LocalControlEventKind, LocatedTarget, OutcomeStatus, OverlayController,
+    PhysicalPoint, PhysicalRect, PolicyDecision, PolicyEngine, SessionConfig, SessionState,
+    SessionStatus, UiElement, UiPattern, UiRole, UntrustedObservationEnvelope,
+    VerificationExpectation, VirtualCursorState, WindowIdentity, WindowInfo, WindowOcclusion,
 };
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -620,10 +620,50 @@ impl ComputerUseEngine {
                     .await
                 {
                     Ok(mut ocr) => {
-                        for line in &mut ocr.lines {
+                        for (ocr_idx, line) in ocr.lines.iter_mut().enumerate() {
                             line.text = sanitize_untrusted_text(&line.text, 512);
                             for w in &mut line.words {
                                 w.text = sanitize_untrusted_text(&w.text, 128);
+                            }
+                            let trimmed = line.text.trim();
+                            if trimmed.is_empty() || line.bounds.is_empty() {
+                                continue;
+                            }
+                            // Safety: never promote OCR text overlapping a password field into elements!
+                            let hits_password = elements.iter().any(|e| {
+                                e.is_password && e.bounds.intersect(&line.bounds).is_some()
+                            });
+                            if hits_password {
+                                continue;
+                            }
+                            // Deduplicate against interactive UIA/CDP controls that already closely cover the same center.
+                            let line_center = line.bounds.center();
+                            let covered_by_interactive = elements.iter().any(|e| {
+                                e.source != ElementSource::Ocr
+                                    && !e.supported_patterns.is_empty()
+                                    && e.bounds.contains(line_center)
+                                    && e.bounds.width() <= line.bounds.width() * 3 + 40
+                                    && e.bounds.height() <= line.bounds.height() * 3 + 30
+                            });
+                            if !covered_by_interactive {
+                                elements.push(UiElement {
+                                    element_id: format!("ocr_{ocr_idx}"),
+                                    som_id: None,
+                                    source: ElementSource::Ocr,
+                                    role: UiRole::Text,
+                                    name: trimmed.to_string(),
+                                    automation_id: None,
+                                    class_name: Some("OcrLine".to_string()),
+                                    uia_runtime_id: None,
+                                    cdp_backend_node_id: None,
+                                    bounds: line.bounds,
+                                    enabled: true,
+                                    offscreen: false,
+                                    is_password: false,
+                                    value_preview: None,
+                                    state_flags: vec!["ocr_som".to_string()],
+                                    supported_patterns: vec![],
+                                });
                             }
                         }
                         ocr_result = Some(ocr);
@@ -641,6 +681,7 @@ impl ComputerUseEngine {
                     &mut elements,
                     params.include_som,
                     params.max_image_width,
+                    params.crop_rect,
                 )
                 .map_err(|e| AcuError::new(ErrorCode::InternalError, e.to_string()))?;
 
@@ -1575,6 +1616,72 @@ impl ComputerUseEngine {
     }
 
     // ========================================================================
+    // Tool 9: launch_browser
+    // ========================================================================
+
+    pub async fn launch_browser(
+        &self,
+        params: LaunchBrowserParams,
+    ) -> Result<LaunchBrowserOutput, AcuError> {
+        let kind = acu_adapters::BrowserKind::parse(params.browser.as_deref());
+        let launched = acu_adapters::launch_authorized_cdp_browser(
+            kind,
+            params.url.as_deref(),
+            params.profile_name.as_deref(),
+        )
+        .await?;
+
+        // Poll briefly for the newly launched browser's top-level Win32 window so callers
+        // can pass `window_identity` + `cdp_ws_url` + `cdp_target_id` straight into `start_session`.
+        let expected_proc = if launched.browser == "chrome" {
+            "chrome.exe"
+        } else {
+            "msedge.exe"
+        };
+        let mut matched_window: Option<WindowInfo> = None;
+        for _ in 0..15 {
+            if let Ok(wins) = self.backend.list_windows() {
+                if let Some(w) = wins.iter().find(|w| w.identity.pid == launched.pid) {
+                    matched_window = Some(w.clone());
+                    break;
+                }
+                if let Some(w) = wins.iter().find(|w| {
+                    w.process_name.eq_ignore_ascii_case(expected_proc)
+                        && (!launched.page_title.is_empty()
+                            && w.title.contains(&launched.page_title))
+                }) {
+                    matched_window = Some(w.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        let (window_identity, window_title) = match matched_window {
+            Some(w) => (
+                Some(w.identity),
+                Some(sanitize_untrusted_text(&w.title, 256)),
+            ),
+            None => (None, None),
+        };
+
+        Ok(LaunchBrowserOutput {
+            browser: launched.browser,
+            pid: launched.pid,
+            port: launched.port,
+            profile_dir: launched.profile_dir,
+            window_identity,
+            window_title,
+            cdp_ws_url: launched.cdp_ws_url,
+            cdp_target_id: launched.cdp_target_id,
+            page_url: sanitize_untrusted_text(&launched.page_url, 512),
+            page_title: sanitize_untrusted_text(&launched.page_title, 256),
+            next_step_hint: "Call `start_session` with `window_identity` (or from `list_windows`), `cdp_ws_url`, `cdp_target_id`, and `requested_mode: \"independent\"` for non-intrusive background DOM automation."
+                .to_string(),
+        })
+    }
+
+    // ========================================================================
     // Internal helpers
     // ========================================================================
 
@@ -2010,6 +2117,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();
@@ -2222,6 +2330,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();
@@ -2276,6 +2385,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap_err();
@@ -2333,6 +2443,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();
@@ -2400,6 +2511,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();
@@ -2529,6 +2641,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();
@@ -2606,6 +2719,7 @@ mod tests {
                 ocr_language: None,
                 max_uia_depth: 6,
                 max_image_width: 1280,
+                crop_rect: None,
             })
             .await
             .unwrap();

@@ -31,7 +31,7 @@ function Msg([string]$zh, [string]$en) {
 }
 
 Write-Host '================================================================' -ForegroundColor Cyan
-Write-Host (Msg '  Antigravity Computer Use (v0.3 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.3 Preview) — One-Click Setup') -ForegroundColor Cyan
+Write-Host (Msg '  Antigravity Computer Use (v0.4 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.4 Preview) — One-Click Setup') -ForegroundColor Cyan
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -88,7 +88,7 @@ if ($proc.ExitCode -ne 0 -or $stdoutText.Length -ne 0) {
     Write-Host $stderrText -ForegroundColor Red
     throw (Msg "自检失败（ExitCode=$($proc.ExitCode), StdoutBytes=$($stdoutText.Length)）。" "Self-test failed (ExitCode=$($proc.ExitCode), StdoutBytes=$($stdoutText.Length)).")
 }
-Write-Host (Msg '      自检通过：8/8 MCP 工具就绪，Per-Monitor DPI V2 正常，stdout 零污染！' '      Self-test PASSED: 8/8 MCP tools ready, Per-Monitor DPI V2 active, 0 stdout leaks!') -ForegroundColor Green
+Write-Host (Msg '      自检通过：MCP 工具就绪（含一键受控浏览器与 OCR SoM），Per-Monitor DPI V2 正常，stdout 零污染！' '      Self-test PASSED: MCP tools ready (incl. launch_browser & OCR SoM), Per-Monitor DPI V2 active, 0 stdout leaks!') -ForegroundColor Green
 
 # 5. Check installed Windows OCR language packs (informational)
 Write-Host (Msg '[4/4] 检查本机 Windows OCR 语言包...' '[4/4] Checking installed Windows OCR language packs...') -ForegroundColor Yellow
@@ -97,6 +97,9 @@ try {
     $langs = @([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag })
     if ($langs.Count -gt 0) {
         Write-Host (Msg "      已安装 OCR 语言包：$($langs -join ', ')" "      Installed OCR packs: $($langs -join ', ')") -ForegroundColor Green
+        if (-not ($langs -contains 'en-US')) {
+            Write-Host (Msg '      提示：未检测到 en-US 英文 OCR 语言包；如需更高精度英文网页/界面 OCR，可在「设置 -> 时间和语言 -> 语言和区域」添加英语（美国），或以管理员运行：Add-WindowsCapability -Online -Name Language.OCR~~~en-US~0.0.1.0' '      Tip: en-US OCR pack not installed. For sharper English UI OCR, add English (US) in Windows Settings or run as Admin: Add-WindowsCapability -Online -Name Language.OCR~~~en-US~0.0.1.0') -ForegroundColor DarkYellow
+        }
     } else {
         Write-Host (Msg '      未检测到 Windows OCR 语言包（可在系统“语言设置”中安装，不影响 UIA/CDP 操控）。' '      No Windows OCR packs detected (optional; UIA/CDP work without OCR).') -ForegroundColor DarkYellow
     }
@@ -106,10 +109,10 @@ try {
 
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Green
-Write-Host (Msg '  配置完成！Antigravity Computer Use v0.3 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.3 Preview is ready') -ForegroundColor Green
+Write-Host (Msg '  配置完成！Antigravity Computer Use v0.4 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.4 Preview is ready') -ForegroundColor Green
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host (Msg "  安装目录 : $installedDir" "  Installed: $installedDir")
 Write-Host (Msg '  紧急停止 : Ctrl+Alt+Shift+Esc 或将鼠标甩至屏幕左上角' '  Stop Key : Ctrl+Alt+Shift+Esc or move mouse to top-left corner')
-Write-Host (Msg '  下一步   : 打开或重启 Antigravity，在插件页确认 Computer Use (Windows) 与 acu (8 tools) 已启用' '  Next Step: Open/refresh Antigravity and confirm Computer Use (Windows) + acu (8 tools) are enabled')
+Write-Host (Msg '  下一步   : 打开或重启 Antigravity，在插件页确认 Computer Use (Windows) 与 acu (9 tools) 已启用' '  Next Step: Open/refresh Antigravity and confirm Computer Use (Windows) + acu (9 tools) are enabled')
 Write-Host (Msg '  建议反馈 : yar3176697354@gmail.com' '  Feedback : yar3176697354@gmail.com')
 Write-Host ''

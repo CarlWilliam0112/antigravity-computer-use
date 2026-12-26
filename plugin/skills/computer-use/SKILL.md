@@ -82,11 +82,14 @@ and deterministically.
   - For authorized browser automation, also pass loopback `cdp_ws_url`
     (`ws://127.0.0.1:<port>/...`) and `cdp_target_id`.
   - Returns `{ session_id, mode, effective_mode, status, target_window, cursor_visible, emergency_hotkey, capabilities, notice }`.
-- `observe({ session_id, scope?, include_screenshot?, include_som?, include_ocr?, ocr_language?, max_uia_depth?, max_image_width? })`
+- `launch_browser({ browser?, url?, profile_name? })`
+  - One-click launcher for an isolated Edge/Chrome instance bound to a free loopback CDP port (`127.0.0.1`) with an isolated temp profile (never touches personal browser data). Returns `{ browser, pid, port, window_identity, cdp_ws_url, cdp_target_id, page_url, page_title }` ready to pass straight into `start_session` for non-intrusive background DOM automation in Independent mode.
+- `observe({ session_id, scope?, include_screenshot?, include_som?, include_ocr?, ocr_language?, max_uia_depth?, max_image_width?, crop_rect? })`
   - `scope`: `"window"` | `"controls"` | `"visual"` | `"full"` (default `"full"`).
   - `include_screenshot` (alias `include_image`): returns overlay-excluded,
     password-redacted PNG `ImageContent` with Set-of-Mark badges
-    (`include_som: true` by default).
+    (`include_som: true` by default — cyan for UIA/CDP, amber for OCR lines when `include_ocr: true`).
+  - `crop_rect`: optional virtual-desktop physical pixel rect (`{ left, top, right, bottom }`) for localized high-resolution zoom while preserving exact `ImageMapping` and mandatory password redaction.
   - Omit `ocr_language` to auto-select an installed Windows OCR pack.
   - Returns `UntrustedObservationEnvelope` with `data.state_id`,
     `data.occlusion` (`visible` | `partially_occluded` | `fully_occluded` |

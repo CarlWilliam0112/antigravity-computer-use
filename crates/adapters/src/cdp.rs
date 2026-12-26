@@ -1202,6 +1202,195 @@ fn record_to_ui_element(idx: usize, rec: DomElementRecord, window: &WindowInfo) 
     }
 }
 
+/// Supported Chromium browsers for one-click authorized loopback CDP launching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowserKind {
+    #[default]
+    Auto,
+    Edge,
+    Chrome,
+}
+
+impl BrowserKind {
+    pub fn parse(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("edge" | "msedge") => Self::Edge,
+            Some("chrome" | "google-chrome") => Self::Chrome,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Metadata returned after launching an isolated, user-authorized loopback CDP browser instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchedBrowserInfo {
+    pub browser: String,
+    pub executable_path: String,
+    pub pid: u32,
+    pub port: u16,
+    pub profile_dir: String,
+    pub cdp_ws_url: String,
+    pub cdp_target_id: String,
+    pub page_url: String,
+    pub page_title: String,
+}
+
+/// Validate a launch URL strictly (`http://`, `https://`, or `about:blank` only).
+pub fn validate_launch_url(url: &str) -> Result<String, AcuError> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(trimmed.to_string());
+    }
+    Err(AcuError::new(
+        ErrorCode::CdpNotAuthorized,
+        format!("Unsupported launch URL scheme '{trimmed}'; only http://, https://, or about:blank are allowed."),
+    ))
+}
+
+fn find_browser_executable(
+    kind: BrowserKind,
+) -> Result<(&'static str, std::path::PathBuf), AcuError> {
+    let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let edge_candidates = [
+        std::path::PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        std::path::PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ];
+    let chrome_candidates = [
+        std::path::PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        std::path::PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        std::path::PathBuf::from(format!(
+            r"{local_app_data}\Google\Chrome\Application\chrome.exe"
+        )),
+    ];
+
+    let order: Vec<(&'static str, &[std::path::PathBuf])> = match kind {
+        BrowserKind::Edge => vec![("edge", &edge_candidates)],
+        BrowserKind::Chrome => vec![("chrome", &chrome_candidates)],
+        BrowserKind::Auto => vec![("edge", &edge_candidates), ("chrome", &chrome_candidates)],
+    };
+
+    for (name, paths) in order {
+        for p in paths {
+            if p.is_file() {
+                return Ok((name, p.clone()));
+            }
+        }
+    }
+
+    Err(AcuError::new(
+        ErrorCode::CdpConnectionFailed,
+        "Neither Microsoft Edge nor Google Chrome executable was found in standard installation paths.",
+    ))
+}
+
+fn allocate_free_loopback_port() -> Result<u16, AcuError> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| {
+        AcuError::new(
+            ErrorCode::CdpConnectionFailed,
+            format!("Failed to allocate free loopback port for CDP: {e}"),
+        )
+    })?;
+    listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| AcuError::new(ErrorCode::CdpConnectionFailed, e.to_string()))
+}
+
+/// Launch a dedicated, isolated Edge/Chrome browser instance bound strictly to `127.0.0.1:<ephemeral_port>`
+/// with an isolated user-data directory (NEVER touches the user's personal browser profile), wait for its
+/// CDP `/json/list` page target to become ready, and return exact binding metadata for `start_session`.
+pub async fn launch_authorized_cdp_browser(
+    kind: BrowserKind,
+    url: Option<&str>,
+    profile_name: Option<&str>,
+) -> Result<LaunchedBrowserInfo, AcuError> {
+    let target_url = validate_launch_url(url.unwrap_or("about:blank"))?;
+    let (browser_name, exe_path) = find_browser_executable(kind)?;
+    let port = allocate_free_loopback_port()?;
+
+    let sanitized_profile: String = profile_name
+        .unwrap_or("default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let profile_slug = if sanitized_profile.is_empty() {
+        "default".to_string()
+    } else {
+        sanitized_profile
+    };
+    let profile_dir =
+        std::env::temp_dir().join(format!("acu-cdp-{browser_name}-{profile_slug}-{port}"));
+    let _ = std::fs::create_dir_all(&profile_dir);
+
+    let child = std::process::Command::new(&exe_path)
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--new-window")
+        .arg(&target_url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            AcuError::new(
+                ErrorCode::CdpConnectionFailed,
+                format!(
+                    "Failed to launch {browser_name} at '{}': {e}",
+                    exe_path.display()
+                ),
+            )
+        })?;
+    let pid = child.id();
+
+    // Poll loopback `/json/list` until a page target is ready (up to 10s).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut matched_target: Option<CdpTargetInfo> = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(targets) = discover_loopback_targets(port).await {
+            if let Some(t) = targets.into_iter().find(|t| {
+                t.target_type == "page"
+                    && !t.id.is_empty()
+                    && t.web_socket_debugger_url
+                        .as_deref()
+                        .is_some_and(|u| u.starts_with("ws://127.0.0.1:"))
+            }) {
+                matched_target = Some(t);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let target = matched_target.ok_or_else(|| {
+        AcuError::new(
+            ErrorCode::CdpConnectionFailed,
+            format!(
+                "Launched {browser_name} (PID {pid}) on 127.0.0.1:{port}, but no CDP page target became ready within 10s."
+            ),
+        )
+    })?;
+
+    let cdp_ws_url = target.web_socket_debugger_url.unwrap_or_default();
+    Ok(LaunchedBrowserInfo {
+        browser: browser_name.to_string(),
+        executable_path: exe_path.display().to_string(),
+        pid,
+        port,
+        profile_dir: profile_dir.display().to_string(),
+        cdp_ws_url,
+        cdp_target_id: target.id,
+        page_url: target.url,
+        page_title: target.title,
+    })
+}
+
 #[async_trait]
 impl ActionAdapter for CdpAdapter {
     fn tier(&self) -> ActionTier {

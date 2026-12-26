@@ -2,9 +2,9 @@
 
 use crate::pipeline::ComputerUseEngine;
 use crate::schemas::{
-    ActParams, ListWindowsParams, ObserveParams, PointAtParams, StartSessionParams,
-    StopSessionParams, ToolErrorPayload, VerifyImagePipelineOutput, VerifyImagePipelineParams,
-    WaitForParams,
+    ActParams, LaunchBrowserParams, ListWindowsParams, ObserveParams, PointAtParams,
+    StartSessionParams, StopSessionParams, ToolErrorPayload, VerifyImagePipelineOutput,
+    VerifyImagePipelineParams, WaitForParams,
 };
 use crate::verify_image::generate_verification_challenge;
 use acu_core::{AcuError, ErrorCode};
@@ -174,6 +174,20 @@ impl ComputerUseMcpServer {
             ContentBlock::text(text),
             ContentBlock::image(challenge.png_base64, "image/png"),
         ]))
+    }
+
+    #[tool(
+        name = "launch_browser",
+        description = "Launch an isolated Edge/Chrome browser instance with an ephemeral loopback CDP port (127.0.0.1) and isolated temp profile (never touches personal browser data). Returns window_identity, cdp_ws_url, and cdp_target_id ready for non-intrusive Independent-mode start_session."
+    )]
+    async fn launch_browser(
+        &self,
+        Parameters(params): Parameters<LaunchBrowserParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.engine.launch_browser(params).await {
+            Ok(out) => json_success(&out),
+            Err(err) => acu_error_result(err),
+        }
     }
 }
 

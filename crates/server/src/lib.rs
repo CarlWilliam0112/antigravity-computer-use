@@ -94,6 +94,7 @@ pub async fn run_headless_self_test() -> anyhow::Result<()> {
             ocr_language: None,
             max_uia_depth: 6,
             max_image_width: 1280,
+            crop_rect: None,
         })
         .await?;
     anyhow::ensure!(obs.untrusted_screen_data);

@@ -4,7 +4,7 @@
 
 > 面向 **Google Antigravity** 的安全、可观测 Windows 11 桌面与浏览器操控 MCP 插件（Rust 原生实现）。提供**独立可见的青蓝色 AI 光标**、严格输入隔离、混合式路由（CDP / UIA / 前台协作）与闭环验证能力。
 >
-> 当前版本：**`v0.3.0-preview`（v0.3 Preview）**
+> 当前版本：**`v0.4.0-preview`（v0.4 Preview）**
 
 ---
 
@@ -32,15 +32,15 @@
   - 密码框（`is_password` / `ES_PASSWORD`）**绝不读取文本值**，且在发送给模型前自动用纯黑矩形遮罩；截图与输入内容默认仅存内存、不落盘。
   - 所有观测数据均使用 `UntrustedObservationEnvelope`（`untrusted_screen_data: true`）包装，防御页面或文档内的提示词注入。
 
-- **8 个标准 MCP 工具（`rmcp` stdio）**
-  - `list_windows` · `start_session` · `observe` · `point_at` · `act` · `wait_for` · `stop_session` · `verify_image_pipeline`
+- **9 个标准 MCP 工具（`rmcp` stdio）**
+  - `list_windows` · `launch_browser` · `start_session` · `observe`（支持 OCR 自动编 SoM 号与 `crop_rect` 局部高清放大）· `point_at` · `act` · `wait_for` · `stop_session` · `verify_image_pipeline`
 
 ---
 
 ### 快速安装与使用（Windows 11 x64）
 
 #### 方式一：直接下载预编译 Release 一键配置（推荐）
-1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.3.0-preview-windows-x64.zip`。
+1. 前往本仓库的 **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** 页面下载最新的 `antigravity-computer-use-v0.4.0-preview-windows-x64.zip`。
 2. 解压后，直接**双击运行 `一键配置.bat`**（或在终端运行 `powershell -ExecutionPolicy Bypass -File .\setup.ps1`）：
    - 自动停止旧版进程、将插件安装至 `%USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\`（**绝不修改 `config.json` 或任何 Antigravity 本体文件**）；
    - 自动解析绝对路径并执行 8 个 MCP 工具 + DPI V2 + OCR 语言包自检；
@@ -124,7 +124,7 @@ antigravity-computer-use/
 
 ### Quick Start (Windows 11 x64)
 
-Download `antigravity-computer-use-v0.3.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and double-click **`一键配置.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`), or build from source:
+Download `antigravity-computer-use-v0.4.0-preview-windows-x64.zip` from **[Releases](https://github.com/CarlWilliam0112/antigravity-computer-use/releases)** and double-click **`一键配置.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\setup.ps1`), or build from source:
 
 ```powershell
 cargo fmt --all -- --check

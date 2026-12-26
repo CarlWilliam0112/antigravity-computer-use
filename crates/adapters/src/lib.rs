@@ -12,8 +12,9 @@ pub mod win32_native;
 
 pub use acu_core::{ActionAdapter, ActionTier, LocatedTarget};
 pub use cdp::{
-    discover_loopback_targets, parse_loopback_ws_url, validate_target_url,
-    verify_authorized_binding, CdpAdapter, CdpClient, CdpTargetInfo,
+    discover_loopback_targets, launch_authorized_cdp_browser, parse_loopback_ws_url,
+    validate_launch_url, validate_target_url, verify_authorized_binding, BrowserKind, CdpAdapter,
+    CdpClient, CdpTargetInfo, LaunchedBrowserInfo,
 };
 pub use router::{locate_in_elements, HybridRouter, RouteDecision, RoutedExecution};
 pub use uia::UiaAdapter;
