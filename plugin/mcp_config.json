@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "antigravity-computer-use": {
+    "acu": {
       "command": "${PLUGIN_ROOT}/bin/computer-use.exe",
       "args": [],
       "env": {
