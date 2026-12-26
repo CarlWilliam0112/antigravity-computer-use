@@ -11,7 +11,7 @@
 
 use crate::animator::AnimationSample;
 use crate::registry::global_registry;
-use crate::renderer::{render_monitor_overlay, Surface};
+use crate::renderer::{render_monitor_overlay_styled, Rgba, Surface};
 use acu_core::{AcuError, ErrorCode, MonitorInfo, VirtualCursorState};
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -154,7 +154,15 @@ impl MonitorOverlayWindow {
 
     /// Render the current cursor/highlight/feedback state onto this monitor's DIB and commit
     /// via `UpdateLayeredWindow`. If nothing is visible on this monitor, clears and hides cleanly.
-    pub fn render(&mut self, state: &VirtualCursorState, sample: &AnimationSample, hidden: bool) {
+    pub fn render(
+        &mut self,
+        state: &VirtualCursorState,
+        sample: &AnimationSample,
+        hidden: bool,
+        theme_accent: Rgba,
+        cursor_size_mul: f32,
+        suppress_top_banner: bool,
+    ) {
         if hidden {
             self.hide();
             return;
@@ -164,12 +172,15 @@ impl MonitorOverlayWindow {
         let pixels = unsafe { std::slice::from_raw_parts_mut(self.dib_bits, byte_len) };
         let mut surface = Surface::from_slice(self.width, self.height, pixels);
 
-        let drew = render_monitor_overlay(
+        let drew = render_monitor_overlay_styled(
             &mut surface,
             self.monitor.bounds,
             self.monitor.scale_factor as f32,
             state,
             sample,
+            theme_accent,
+            cursor_size_mul,
+            suppress_top_banner,
         );
 
         if drew {

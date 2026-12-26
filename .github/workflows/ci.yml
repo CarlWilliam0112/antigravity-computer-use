@@ -1,0 +1,36 @@
+name: CI (Windows Rust)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit & stdio MCP tests
+        run: cargo test --workspace
+
+      - name: Verify release build & headless self-test
+        shell: pwsh
+        run: |
+          cargo build --release --workspace
+          .\target\release\computer-use.exe --self-test-headless

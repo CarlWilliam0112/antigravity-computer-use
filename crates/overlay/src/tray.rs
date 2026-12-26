@@ -11,6 +11,7 @@
 
 use crate::i18n::UiLocale;
 use crate::renderer::{palette, Surface};
+use crate::settings::{CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings};
 use acu_core::{ControlMode, CursorPhase, LocalControlEvent, LocalControlEventKind};
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -27,7 +28,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     PostMessageW, SetForegroundWindow, TrackPopupMenuEx, HICON, ICONINFO, MF_CHECKED, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_NULL,
 };
 
 /// Custom window message sent by Windows Explorer when the user interacts with the tray icon.
@@ -41,6 +43,30 @@ const CMD_MODE_FOREGROUND: u32 = 1002;
 const CMD_PAUSE: u32 = 1003;
 const CMD_RESUME: u32 = 1004;
 const CMD_EMERGENCY_STOP: u32 = 1005;
+const CMD_TOGGLE_FLOATING_BAR: u32 = 1010;
+const CMD_THEME_CYAN: u32 = 1020;
+const CMD_THEME_EMERALD: u32 = 1021;
+const CMD_THEME_VIOLET: u32 = 1022;
+const CMD_THEME_AMBER: u32 = 1023;
+const CMD_SIZE_SMALL: u32 = 1030;
+const CMD_SIZE_STANDARD: u32 = 1031;
+const CMD_SIZE_LARGE: u32 = 1032;
+const CMD_HK_CTRL_ALT_SHIFT_ESC: u32 = 1040;
+const CMD_HK_CTRL_ALT_PAUSE: u32 = 1041;
+const CMD_HK_CTRL_SHIFT_F12: u32 = 1042;
+const CMD_HK_ALT_SHIFT_ESC: u32 = 1043;
+const CMD_OPEN_CONFIG_DIR: u32 = 1050;
+
+/// Result of a user clicking an item in the localized System Tray menu.
+#[derive(Debug, Clone)]
+pub enum TrayAction {
+    Control(LocalControlEvent),
+    ToggleFloatingBar,
+    SetTheme(CursorTheme),
+    SetCursorSize(CursorSizePreset),
+    SetHotkey(HotkeyPreset),
+    OpenConfigFolder,
+}
 
 /// Owns the Win32 system tray icon and handles its local context menu.
 pub struct TrayController {
@@ -135,13 +161,14 @@ impl TrayController {
         }
     }
 
-    /// Display the local-control popup menu at the cursor position and return any chosen `LocalControlEvent`.
+    /// Display the local-control popup menu at the cursor position and return any chosen `TrayAction`.
     pub fn show_context_menu(
         &self,
         current_mode: ControlMode,
         current_phase: CursorPhase,
         hotkey_label: &str,
-    ) -> Option<LocalControlEvent> {
+        settings: &OverlaySettings,
+    ) -> Option<TrayAction> {
         unsafe {
             let Ok(hmenu) = CreatePopupMenu() else {
                 return None;
@@ -197,6 +224,93 @@ impl TrayController {
             );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
+            // Floating control bar toggle
+            let (bar_lbl, theme_lbl, size_lbl, hk_lbl, cfg_lbl) = match locale {
+                UiLocale::ZhHans => (
+                    "显示顶部悬浮控制条",
+                    "光标配色主题",
+                    "光标大小",
+                    "自定义急停热键",
+                    "打开配置与白名单目录...",
+                ),
+                UiLocale::ZhHant => (
+                    "顯示頂部懸浮控制列",
+                    "游標配色主題",
+                    "游標大小",
+                    "自訂緊急停止快速鍵",
+                    "開啟設定與白名單資料夾...",
+                ),
+                _ => (
+                    "Show Floating Control Bar",
+                    "Cursor Theme",
+                    "Cursor Size",
+                    "Emergency Stop Hotkey",
+                    "Open Config & Allowlist Folder...",
+                ),
+            };
+            let bar_flags = if settings.show_floating_bar {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            append_menu_item(hmenu, bar_flags, CMD_TOGGLE_FLOATING_BAR as usize, bar_lbl);
+
+            // Cursor Theme submenu
+            if let Ok(theme_menu) = CreatePopupMenu() {
+                for (theme, cmd) in [
+                    (CursorTheme::Cyan, CMD_THEME_CYAN),
+                    (CursorTheme::Emerald, CMD_THEME_EMERALD),
+                    (CursorTheme::Violet, CMD_THEME_VIOLET),
+                    (CursorTheme::Amber, CMD_THEME_AMBER),
+                ] {
+                    let flags = if settings.cursor_theme == theme {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    append_menu_item(theme_menu, flags, cmd as usize, theme.display_name(locale));
+                }
+                append_menu_item(hmenu, MF_POPUP, theme_menu.0 as usize, theme_lbl);
+            }
+
+            // Cursor Size submenu
+            if let Ok(size_menu) = CreatePopupMenu() {
+                for (sz, cmd) in [
+                    (CursorSizePreset::Small, CMD_SIZE_SMALL),
+                    (CursorSizePreset::Standard, CMD_SIZE_STANDARD),
+                    (CursorSizePreset::Large, CMD_SIZE_LARGE),
+                ] {
+                    let flags = if settings.cursor_size == sz {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    append_menu_item(size_menu, flags, cmd as usize, sz.display_name(locale));
+                }
+                append_menu_item(hmenu, MF_POPUP, size_menu.0 as usize, size_lbl);
+            }
+
+            // Emergency Hotkey submenu
+            if let Ok(hk_menu) = CreatePopupMenu() {
+                for (preset, cmd) in [
+                    (HotkeyPreset::CtrlAltShiftEsc, CMD_HK_CTRL_ALT_SHIFT_ESC),
+                    (HotkeyPreset::CtrlAltPause, CMD_HK_CTRL_ALT_PAUSE),
+                    (HotkeyPreset::CtrlShiftF12, CMD_HK_CTRL_SHIFT_F12),
+                    (HotkeyPreset::AltShiftEsc, CMD_HK_ALT_SHIFT_ESC),
+                ] {
+                    let flags = if settings.emergency_hotkey == preset {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    append_menu_item(hk_menu, flags, cmd as usize, preset.label());
+                }
+                append_menu_item(hmenu, MF_POPUP, hk_menu.0 as usize, hk_lbl);
+            }
+
+            append_menu_item(hmenu, MF_STRING, CMD_OPEN_CONFIG_DIR as usize, cfg_lbl);
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+
             let stop_label = locale.tray_emergency_stop(hotkey_label);
             append_menu_item(hmenu, MF_STRING, CMD_EMERGENCY_STOP as usize, &stop_label);
 
@@ -223,29 +337,44 @@ impl TrayController {
 
             let cmd = chosen.0 as u32;
             match cmd {
-                CMD_MODE_INDEPENDENT => Some(LocalControlEvent {
+                CMD_MODE_INDEPENDENT => Some(TrayAction::Control(LocalControlEvent {
                     kind: LocalControlEventKind::ModeChangedLocally {
                         new_mode: ControlMode::Independent,
                     },
-                }),
-                CMD_MODE_FOREGROUND => Some(LocalControlEvent {
+                })),
+                CMD_MODE_FOREGROUND => Some(TrayAction::Control(LocalControlEvent {
                     kind: LocalControlEventKind::ModeChangedLocally {
                         new_mode: ControlMode::ForegroundCollaboration,
                     },
-                }),
-                CMD_PAUSE => Some(LocalControlEvent {
+                })),
+                CMD_PAUSE => Some(TrayAction::Control(LocalControlEvent {
                     kind: LocalControlEventKind::PauseRequested {
                         reason: locale.tray_pause_reason().to_string(),
                     },
-                }),
-                CMD_RESUME => Some(LocalControlEvent {
+                })),
+                CMD_RESUME => Some(TrayAction::Control(LocalControlEvent {
                     kind: LocalControlEventKind::ResumeRequested,
-                }),
-                CMD_EMERGENCY_STOP => Some(LocalControlEvent {
+                })),
+                CMD_EMERGENCY_STOP => Some(TrayAction::Control(LocalControlEvent {
                     kind: LocalControlEventKind::EmergencyStopTriggered {
                         source: "system_tray".to_string(),
                     },
-                }),
+                })),
+                CMD_TOGGLE_FLOATING_BAR => Some(TrayAction::ToggleFloatingBar),
+                CMD_THEME_CYAN => Some(TrayAction::SetTheme(CursorTheme::Cyan)),
+                CMD_THEME_EMERALD => Some(TrayAction::SetTheme(CursorTheme::Emerald)),
+                CMD_THEME_VIOLET => Some(TrayAction::SetTheme(CursorTheme::Violet)),
+                CMD_THEME_AMBER => Some(TrayAction::SetTheme(CursorTheme::Amber)),
+                CMD_SIZE_SMALL => Some(TrayAction::SetCursorSize(CursorSizePreset::Small)),
+                CMD_SIZE_STANDARD => Some(TrayAction::SetCursorSize(CursorSizePreset::Standard)),
+                CMD_SIZE_LARGE => Some(TrayAction::SetCursorSize(CursorSizePreset::Large)),
+                CMD_HK_CTRL_ALT_SHIFT_ESC => {
+                    Some(TrayAction::SetHotkey(HotkeyPreset::CtrlAltShiftEsc))
+                }
+                CMD_HK_CTRL_ALT_PAUSE => Some(TrayAction::SetHotkey(HotkeyPreset::CtrlAltPause)),
+                CMD_HK_CTRL_SHIFT_F12 => Some(TrayAction::SetHotkey(HotkeyPreset::CtrlShiftF12)),
+                CMD_HK_ALT_SHIFT_ESC => Some(TrayAction::SetHotkey(HotkeyPreset::AltShiftEsc)),
+                CMD_OPEN_CONFIG_DIR => Some(TrayAction::OpenConfigFolder),
                 _ => None,
             }
         }

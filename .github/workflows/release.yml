@@ -1,0 +1,59 @@
+name: Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify fmt, clippy & tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+
+      - name: Package Windows x64 Release ZIP & SHA256SUMS
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-plugin.ps1
+          $stage = Join-Path $PWD "dist\_ci_release_$tag"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item .\dist\antigravity-computer-use (Join-Path $stage 'antigravity-computer-use') -Recurse -Force
+          Copy-Item .\scripts\setup.ps1, .\scripts\一键配置.bat, .\scripts\一键卸载.bat, .\scripts\install-plugin.ps1, .\scripts\uninstall-plugin.ps1, .\target\release\acu-test-app.exe, .\README.md, .\LICENSE -Destination $stage -Force
+          $zipName = "antigravity-computer-use-$tag-windows-x64.zip"
+          $zipPath = Join-Path $PWD "dist\$zipName"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          $exeHash = (Get-FileHash .\target\release\computer-use.exe -Algorithm SHA256).Hash
+          $testHash = (Get-FileHash .\target\release\acu-test-app.exe -Algorithm SHA256).Hash
+          "$zipHash  $zipName`n$exeHash  antigravity-computer-use/bin/computer-use.exe`n$testHash  acu-test-app.exe`n" | Set-Content -Path .\dist\SHA256SUMS.txt -Encoding UTF8 -NoNewline
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, 'preview') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+          generate_release_notes: true
+          files: |
+            dist/antigravity-computer-use-*.zip
+            dist/SHA256SUMS.txt

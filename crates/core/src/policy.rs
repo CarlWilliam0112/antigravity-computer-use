@@ -64,17 +64,30 @@ fn version_matches(pattern: &str, actual: Option<&str>) -> bool {
     }
 }
 
+/// JSON-serializable user allowlist configuration stored at `%APPDATA%\antigravity-computer-use\allowlist.json`
+/// (or `${COMPUTER_USE_DATA_DIR}\allowlist.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserAllowlistFile {
+    #[serde(default)]
+    pub allow: Vec<CapabilityKey>,
+    #[serde(default)]
+    pub deny: Vec<CapabilityKey>,
+}
+
 /// Allowlist of `(app, version, control_role, pattern)` verified as non-focus-stealing in Independent Mode.
 /// Any combo that violates `IsolationSnapshot` at runtime can be tainted via `taint(...)` and permanently
 /// blocked for the remainder of the server lifetime.
 #[derive(Debug, Clone, Default)]
 pub struct CapabilityAllowlist {
     allowed: Vec<CapabilityKey>,
+    denied: Vec<CapabilityKey>,
     tainted: HashSet<(String, UiRole, UiPattern)>,
 }
 
 impl CapabilityAllowlist {
-    /// Default verified allowlist for v1 acceptance & standard native Win32 controls.
+    /// Default verified allowlist for v1–v0.4 standard native Win32/UIA controls.
+    /// Every execution is still protected at runtime by pre/post `IsolationSnapshot` verification
+    /// and automatic capability tainting if any app version ever steals focus unexpectedly.
     pub fn default_verified() -> Self {
         let mut list = Self::default();
         // acu-test-app.exe: all standard native Win32 UIA controls (excludes Custom pure-canvas panel!)
@@ -91,24 +104,99 @@ impl CapabilityAllowlist {
             list.allow(CapabilityKey::new("acu-test-app.exe", "*", role, pattern));
         }
 
-        // notepad.exe: ValuePattern on Edit/Document verified non-focus-stealing when checked at runtime
-        list.allow(CapabilityKey::new(
-            "notepad.exe",
-            "*",
-            UiRole::Edit,
-            UiPattern::Value,
-        ));
-        list.allow(CapabilityKey::new(
-            "notepad.exe",
-            "*",
-            UiRole::Document,
-            UiPattern::Value,
-        ));
+        // notepad.exe: editor & standard controls (protected by runtime IsolationSnapshot auto-taint)
+        for (role, pattern) in [
+            (UiRole::Edit, UiPattern::Value),
+            (UiRole::Document, UiPattern::Value),
+            (UiRole::Button, UiPattern::Invoke),
+            (UiRole::CheckBox, UiPattern::Toggle),
+            (UiRole::List, UiPattern::Scroll),
+        ] {
+            list.allow(CapabilityKey::new("notepad.exe", "*", role, pattern));
+        }
+
+        // explorer.exe: File Explorer lists, address/search edits, scroll & standard buttons
+        for (role, pattern) in [
+            (UiRole::List, UiPattern::Scroll),
+            (UiRole::ListItem, UiPattern::SelectionItem),
+            (UiRole::ListItem, UiPattern::Scroll),
+            (UiRole::Edit, UiPattern::Value),
+            (UiRole::Button, UiPattern::Invoke),
+        ] {
+            list.allow(CapabilityKey::new("explorer.exe", "*", role, pattern));
+        }
+
+        // Windows Calculator (calc.exe / CalculatorApp.exe): button invoke & toggles
+        for proc_name in ["calc.exe", "calculatorapp.exe"] {
+            list.allow(CapabilityKey::new(
+                proc_name,
+                "*",
+                UiRole::Button,
+                UiPattern::Invoke,
+            ));
+            list.allow(CapabilityKey::new(
+                proc_name,
+                "*",
+                UiRole::CheckBox,
+                UiPattern::Toggle,
+            ));
+        }
+
+        // wordpad.exe: standard Win32 rich-edit & toolbar controls
+        for (role, pattern) in [
+            (UiRole::Edit, UiPattern::Value),
+            (UiRole::Document, UiPattern::Value),
+            (UiRole::Button, UiPattern::Invoke),
+            (UiRole::CheckBox, UiPattern::Toggle),
+            (UiRole::ComboBox, UiPattern::SelectionItem),
+            (UiRole::List, UiPattern::Scroll),
+        ] {
+            list.allow(CapabilityKey::new("wordpad.exe", "*", role, pattern));
+        }
         list
     }
 
     pub fn allow(&mut self, key: CapabilityKey) {
         self.allowed.push(key);
+    }
+
+    pub fn deny(&mut self, key: CapabilityKey) {
+        self.denied.push(key);
+    }
+
+    /// Merge a user-supplied `allowlist.json` configuration (`deny` takes precedence over `allow`).
+    pub fn merge_user_config(&mut self, cfg: UserAllowlistFile) {
+        for key in cfg.allow {
+            self.allow(key);
+        }
+        for key in cfg.deny {
+            self.deny(key);
+        }
+    }
+
+    /// Parse and merge a JSON string matching `UserAllowlistFile`.
+    pub fn load_from_json_str(&mut self, raw: &str) -> Result<usize, String> {
+        let cfg: UserAllowlistFile =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid allowlist.json: {e}"))?;
+        let count = cfg.allow.len() + cfg.deny.len();
+        self.merge_user_config(cfg);
+        Ok(count)
+    }
+
+    /// Starter template written to `%APPDATA%\antigravity-computer-use\allowlist.json` when absent.
+    pub fn default_template_json() -> &'static str {
+        r#"{
+  "allow": [
+    {
+      "process_name": "example-win32-app.exe",
+      "version_pattern": "*",
+      "control_role": "button",
+      "pattern": "invoke"
+    }
+  ],
+  "deny": []
+}
+"#
     }
 
     /// Runtime safeguard: if a combo unexpectedly steals foreground/focus/cursor/clipboard,
@@ -127,6 +215,13 @@ impl CapabilityAllowlist {
     ) -> bool {
         let proc_lc = process_name.to_ascii_lowercase();
         if self.tainted.contains(&(proc_lc.clone(), role, pattern)) {
+            return false;
+        }
+        if self
+            .denied
+            .iter()
+            .any(|k| k.matches(&proc_lc, app_version, role, pattern))
+        {
             return false;
         }
         self.allowed

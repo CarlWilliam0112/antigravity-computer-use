@@ -12,9 +12,11 @@
 
 ### 核心特性
 
-- **独立可见的 macOS 风格 AI 虚拟光标与高清系统字体（`acu-overlay`）**
-  - 独立 Win32 GUI 线程绘制 **类 macOS 风格 AI 指针**（深曜石色箭身 + 柔和投影 + 纯白描边 + 动态青蓝/状态光晕），文字全部采用 **Windows 原生系统 UI 字体**（自动随系统语言匹配微软雅黑 UI / Segoe UI，高清抗锯齿），并配备 64×64 超采样托盘图标与 `Verified` / `Failed` / `Paused` / `ApiDocked` / `EmergencyStopped` 全阶段反馈。
-  - 托盘控制面板、本地授权弹窗、状态横幅与后台预览标题 **自动跟随 Windows 系统显示语言**（简体中文 / 繁體中文 / 日本語 / 한국어 / English）。
+- **独立可见的 macOS 风格 AI 虚拟光标、悬浮控制条与高清系统字体（`acu-overlay`）**
+  - 独立 Win32 GUI 线程绘制 **类 macOS 风格 AI 指针**（深曜石色箭身 + 柔和投影 + 纯白描边 + 动态光晕），支持在托盘菜单自由切换 **4 种配色主题（青蓝 / 翡翠绿 / 星云紫 / 琥珀金）**、**3 档光标大小（小 / 标准 / 大）** 与 **4 组自定义全局急停热键**。
+  - 会话运行时在屏幕顶部居中自动弹出**半透明悬浮迷你控制条**（不抢焦点、截屏自动排除），支持直接点按切换独立/前台模式、暂停/恢复与一键急停。
+  - 文字全部采用 **Windows 原生系统 UI 字体**（微软雅黑 UI / Segoe UI，高清抗锯齿），托盘控制面板、本地授权弹窗、状态横幅与后台预览标题**自动跟随 Windows 系统显示语言**（简体中文 / 繁體中文 / 日本語 / 한국어 / English）。
+  - 支持通过 `%APPDATA%\antigravity-computer-use\allowlist.json` 自定义独立模式信任白名单（托盘菜单一键打开配置目录），并已内置常见 Windows 原生应用（`acu-test-app`、`notepad`、`explorer`、`calc`、`wordpad`）基础白名单与运行时焦点泄漏自动熔断保护。
   - 每台显示器创建透明、无边框、置顶、不抢焦点的点击穿透覆盖层（`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`），通过 `WDA_EXCLUDEFROMCAPTURE`（含隐藏 + `DwmFlush` 回退）保证模型截图不包含 AI 光标。
   - 目标窗口被遮挡时，在不抢焦点的 `"后台 / Background"` 缩略图预览窗中展示目标画面与 AI 光标，绝不在遮挡窗口上绘制误导性点击。
   - 提供系统托盘本地控制菜单、全局紧急停止热键（`Ctrl+Alt+Shift+Esc`），以及前台协作模式下的**屏幕左上角强制急停保护**（避免轻碰鼠标误触暂停）。

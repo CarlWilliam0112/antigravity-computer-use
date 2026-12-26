@@ -173,6 +173,22 @@ pub fn build_production_engine() -> anyhow::Result<Arc<ComputerUseEngine>> {
     .with_hooks(capture_exclusion_query, stop_cleanup_hook)
     .with_animate_ms(260);
 
+    // Load optional user-configured Independent-mode allowlist from `%APPDATA%\antigravity-computer-use\allowlist.json`
+    let _ = acu_overlay::ensure_config_files_exist();
+    let allowlist_path = acu_overlay::allowlist_file_path();
+    if let Ok(raw) = std::fs::read_to_string(&allowlist_path) {
+        if let Ok(mut policy) = engine.policy_engine().write() {
+            match policy.allowlist.load_from_json_str(&raw) {
+                Ok(n) => {
+                    info!(path = %allowlist_path.display(), entries = n, "Loaded user allowlist.json")
+                }
+                Err(err) => {
+                    warn!(path = %allowlist_path.display(), %err, "Failed parsing user allowlist.json; using defaults")
+                }
+            }
+        }
+    }
+
     // Subscribe to overlay tray / global emergency-stop hotkey events.
     engine.spawn_local_control_listener();
 

@@ -7,6 +7,8 @@ description = "Independent visible AI virtual cursor overlay, occlusion preview 
 
 [dependencies]
 acu-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 windows = { workspace = true, features = [

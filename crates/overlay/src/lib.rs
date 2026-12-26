@@ -2,6 +2,7 @@
 //! preview window, local system tray control panel, and global emergency-stop hotkey.
 
 pub mod animator;
+pub mod control_bar;
 pub mod dpi;
 pub mod font;
 pub mod hotkey;
@@ -9,6 +10,7 @@ pub mod i18n;
 pub mod preview;
 pub mod registry;
 pub mod renderer;
+pub mod settings;
 pub mod thread;
 pub mod tray;
 pub mod window;
@@ -22,6 +24,10 @@ pub use dpi::{ensure_dpi_awareness_v2, enumerate_monitors};
 pub use preview::{map_window_point_to_thumbnail, map_window_rect_to_thumbnail, PreviewLayout};
 pub use registry::{all_overlay_hwnds, global_registry, is_overlay_hwnd, OverlayHwndRegistry};
 pub use renderer::{blend_premultiplied_over, premultiply_rgba, Rgba, Surface};
+pub use settings::{
+    allowlist_file_path, ensure_config_files_exist, settings_file_path, user_config_dir,
+    CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings,
+};
 pub use thread::OverlayConfig;
 
 use crate::thread::{OverlayCommand, OverlayThread};
@@ -370,36 +376,60 @@ mod tests {
         let (hk_label, _hk_warn) = overlay.emergency_hotkey_status();
         assert!(!hk_label.is_empty());
 
-        // Verify every layered overlay/preview window has click-through non-activating styles & hit-test responses
-        let required_ex = (WS_EX_LAYERED
+        // Verify every layered overlay/preview window has click-through non-activating styles & hit-test responses,
+        // and the interactive floating control bar has non-activating topmost styles without WS_EX_TRANSPARENT.
+        let required_clickthrough_ex = (WS_EX_LAYERED
             | WS_EX_TRANSPARENT
             | WS_EX_NOACTIVATE
             | WS_EX_TOOLWINDOW
             | WS_EX_TOPMOST)
             .0 as i32;
-        let mut verified_layered_count = 0usize;
+        let required_bar_ex =
+            (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST).0 as i32;
+        let mut verified_clickthrough_count = 0usize;
+        let mut verified_bar_count = 0usize;
         for &h in &hwnds {
             let hwnd = HWND(h as *mut std::ffi::c_void);
             let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
             if (ex & WS_EX_LAYERED.0 as i32) != 0 {
-                assert_eq!(
-                    ex & required_ex,
-                    required_ex,
-                    "Overlay/preview HWND 0x{h:X} missing required extended styles (got 0x{ex:X})"
-                );
-                let hit =
-                    unsafe { SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(0))) };
-                assert_eq!(hit.0, HTTRANSPARENT as isize);
+                let mut cls_buf = [0u16; 128];
+                let cls_len = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls_buf)
+                };
+                let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len.max(0) as usize]);
                 let ma = unsafe {
                     SendMessageW(hwnd, WM_MOUSEACTIVATE, Some(WPARAM(0)), Some(LPARAM(0)))
                 };
                 assert_eq!(ma.0, MA_NOACTIVATE as isize);
-                verified_layered_count += 1;
+
+                if cls_name == "AcuFloatingControlBarWindowClass" {
+                    assert_eq!(
+                        ex & required_bar_ex,
+                        required_bar_ex,
+                        "Floating bar HWND 0x{h:X} missing required non-activating topmost styles (got 0x{ex:X})"
+                    );
+                    verified_bar_count += 1;
+                } else {
+                    assert_eq!(
+                        ex & required_clickthrough_ex,
+                        required_clickthrough_ex,
+                        "Overlay/preview HWND 0x{h:X} missing required extended styles (got 0x{ex:X})"
+                    );
+                    let hit = unsafe {
+                        SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(LPARAM(0)))
+                    };
+                    assert_eq!(hit.0, HTTRANSPARENT as isize);
+                    verified_clickthrough_count += 1;
+                }
             }
         }
         assert!(
-            verified_layered_count >= 2,
+            verified_clickthrough_count >= 2,
             "expected at least 1 monitor overlay + 1 preview layered window"
+        );
+        assert_eq!(
+            verified_bar_count, 1,
+            "expected 1 interactive non-activating floating control bar window"
         );
 
         // Verify control event broadcast channel

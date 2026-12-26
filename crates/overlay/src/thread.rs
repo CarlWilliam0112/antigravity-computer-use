@@ -8,12 +8,14 @@
 //!   so idle CPU usage is 0%.
 
 use crate::animator::{CursorAnimator, ANIMATION_TICK_MS};
+use crate::control_bar::{FloatingBarAction, FloatingControlBar, WM_APP_BAR_ACTION};
 use crate::dpi::{ensure_dpi_awareness_v2, enumerate_monitors};
 use crate::hotkey::{EmergencyHotkey, EMERGENCY_HOTKEY_ID};
 use crate::i18n::UiLocale;
 use crate::preview::BackgroundPreviewWindow;
 use crate::registry::global_registry;
-use crate::tray::{TrayController, WM_APP_TRAY};
+use crate::settings::{ensure_config_files_exist, OverlaySettings};
+use crate::tray::{TrayAction, TrayController, WM_APP_TRAY};
 use crate::window::MonitorOverlayWindow;
 use acu_core::{
     AcuError, ControlMode, CursorPhase, CursorVisibility, ErrorCode, LocalControlEvent,
@@ -215,8 +217,10 @@ struct GuiRuntime {
     monitors: Vec<MonitorInfo>,
     overlays: Vec<MonitorOverlayWindow>,
     preview_window: Option<BackgroundPreviewWindow>,
+    control_bar: Option<FloatingControlBar>,
     preview_snapshot: Option<PreviewSnapshot>,
     state: VirtualCursorState,
+    settings: OverlaySettings,
     animator: CursorAnimator,
     timer_running: bool,
     capture_hidden: bool,
@@ -235,12 +239,18 @@ impl GuiRuntime {
             .as_ref()
             .map(|p| p.wda_excluded())
             .unwrap_or(true);
-        overlays_ok && preview_ok
+        let bar_ok = self
+            .control_bar
+            .as_ref()
+            .map(|b| b.wda_excluded())
+            .unwrap_or(true);
+        overlays_ok && preview_ok && bar_ok
     }
 
     fn recreate_windows(&mut self) {
         self.overlays.clear();
         self.preview_window = None;
+        self.control_bar = None;
 
         match enumerate_monitors() {
             Ok(mons) if !mons.is_empty() => {
@@ -277,6 +287,13 @@ impl GuiRuntime {
             Ok(pw) => self.preview_window = Some(pw),
             Err(e) => {
                 tracing::error!("Failed to create background preview window: {e}");
+            }
+        }
+
+        match FloatingControlBar::create(self.host_hwnd, primary_work.0, primary_work.1) {
+            Ok(bar) => self.control_bar = Some(bar),
+            Err(e) => {
+                tracing::error!("Failed to create floating control bar window: {e}");
             }
         }
 
@@ -317,9 +334,32 @@ impl GuiRuntime {
             self.release_motion_waiter();
         }
 
+        let accent = self.settings.cursor_theme.accent_color();
+        let size_mul = self.settings.cursor_size.multiplier();
+        let show_bar = !self.capture_hidden
+            && self.settings.show_floating_bar
+            && self.state.session_id.is_some()
+            && self.state.visibility != CursorVisibility::Hidden;
+
         // Update all per-monitor desktop overlays
         for overlay in &mut self.overlays {
-            overlay.render(&self.state, &sample, self.capture_hidden);
+            overlay.render(
+                &self.state,
+                &sample,
+                self.capture_hidden,
+                accent,
+                size_mul,
+                show_bar,
+            );
+        }
+
+        // Update or hide the top-center interactive Floating Control Bar
+        if let Some(ref mut bar) = self.control_bar {
+            if show_bar {
+                bar.render_and_show(&self.state, accent);
+            } else {
+                bar.hide();
+            }
         }
 
         // Update or hide the occluded Background Preview window
@@ -463,6 +503,7 @@ impl GuiRuntime {
                     self.hotkey.unregister();
                     self.overlays.clear();
                     self.preview_window = None;
+                    self.control_bar = None;
                     self.shutdown_reply = Some(done_tx);
                     unsafe {
                         let _ = DestroyWindow(self.host_hwnd);
@@ -503,50 +544,128 @@ impl GuiRuntime {
         });
     }
 
+    fn apply_control_event(&mut self, ev: LocalControlEvent) {
+        match &ev.kind {
+            LocalControlEventKind::EmergencyStopTriggered { source } => {
+                self.handle_emergency_stop(source);
+                return;
+            }
+            LocalControlEventKind::PauseRequested { reason } => {
+                self.state.phase = CursorPhase::Paused;
+                self.state.pause_reason = Some(reason.clone());
+                self.animator
+                    .trigger_phase(CursorPhase::Paused, Instant::now());
+                if let Ok(mut guard) = self.shared.latest_state.write() {
+                    *guard = self.state.clone();
+                }
+                self.update_tray_tooltip();
+                self.render_frame(Instant::now());
+            }
+            LocalControlEventKind::ResumeRequested => {
+                if self.state.phase == CursorPhase::Paused {
+                    self.state.phase = CursorPhase::Idle;
+                    self.state.pause_reason = None;
+                    if let Ok(mut guard) = self.shared.latest_state.write() {
+                        *guard = self.state.clone();
+                    }
+                    self.update_tray_tooltip();
+                    self.render_frame(Instant::now());
+                }
+            }
+            LocalControlEventKind::ModeChangedLocally { new_mode } => {
+                self.state.mode = *new_mode;
+                if let Ok(mut guard) = self.shared.latest_state.write() {
+                    *guard = self.state.clone();
+                }
+                self.update_tray_tooltip();
+                self.render_frame(Instant::now());
+            }
+            LocalControlEventKind::UserInterventionDetected => {}
+        }
+        let _ = self.shared.control_tx.send(ev);
+    }
+
+    fn handle_floating_bar_action(&mut self, action: FloatingBarAction) {
+        let locale = UiLocale::system();
+        let ev = match action {
+            FloatingBarAction::ToggleMode => {
+                let next_mode = if self.state.mode == ControlMode::ForegroundCollaboration {
+                    ControlMode::Independent
+                } else {
+                    ControlMode::ForegroundCollaboration
+                };
+                LocalControlEvent {
+                    kind: LocalControlEventKind::ModeChangedLocally {
+                        new_mode: next_mode,
+                    },
+                }
+            }
+            FloatingBarAction::TogglePause => {
+                if self.state.phase == CursorPhase::Paused {
+                    LocalControlEvent {
+                        kind: LocalControlEventKind::ResumeRequested,
+                    }
+                } else {
+                    LocalControlEvent {
+                        kind: LocalControlEventKind::PauseRequested {
+                            reason: locale.tray_pause_reason().to_string(),
+                        },
+                    }
+                }
+            }
+            FloatingBarAction::EmergencyStop => LocalControlEvent {
+                kind: LocalControlEventKind::EmergencyStopTriggered {
+                    source: "floating_control_bar".to_string(),
+                },
+            },
+        };
+        self.apply_control_event(ev);
+    }
+
     fn handle_tray_menu(&mut self) {
         let (hk_label, _) = self.hotkey.status();
-        if let Some(ev) = self
-            .tray
-            .show_context_menu(self.state.mode, self.state.phase, &hk_label)
-        {
-            match &ev.kind {
-                LocalControlEventKind::EmergencyStopTriggered { source } => {
-                    self.handle_emergency_stop(source);
-                    return;
-                }
-                LocalControlEventKind::PauseRequested { reason } => {
-                    self.state.phase = CursorPhase::Paused;
-                    self.state.pause_reason = Some(reason.clone());
-                    self.animator
-                        .trigger_phase(CursorPhase::Paused, Instant::now());
-                    if let Ok(mut guard) = self.shared.latest_state.write() {
-                        *guard = self.state.clone();
-                    }
-                    self.update_tray_tooltip();
+        if let Some(action) = self.tray.show_context_menu(
+            self.state.mode,
+            self.state.phase,
+            &hk_label,
+            &self.settings,
+        ) {
+            match action {
+                TrayAction::Control(ev) => self.apply_control_event(ev),
+                TrayAction::ToggleFloatingBar => {
+                    self.settings.show_floating_bar = !self.settings.show_floating_bar;
+                    self.settings.save();
                     self.render_frame(Instant::now());
                 }
-                LocalControlEventKind::ResumeRequested => {
-                    if self.state.phase == CursorPhase::Paused {
-                        self.state.phase = CursorPhase::Idle;
-                        self.state.pause_reason = None;
-                        if let Ok(mut guard) = self.shared.latest_state.write() {
-                            *guard = self.state.clone();
-                        }
-                        self.update_tray_tooltip();
-                        self.render_frame(Instant::now());
-                    }
-                }
-                LocalControlEventKind::ModeChangedLocally { new_mode } => {
-                    self.state.mode = *new_mode;
-                    if let Ok(mut guard) = self.shared.latest_state.write() {
-                        *guard = self.state.clone();
-                    }
-                    self.update_tray_tooltip();
+                TrayAction::SetTheme(theme) => {
+                    self.settings.cursor_theme = theme;
+                    self.settings.save();
                     self.render_frame(Instant::now());
                 }
-                LocalControlEventKind::UserInterventionDetected => {}
+                TrayAction::SetCursorSize(sz) => {
+                    self.settings.cursor_size = sz;
+                    self.settings.save();
+                    self.render_frame(Instant::now());
+                }
+                TrayAction::SetHotkey(preset) => {
+                    self.settings.emergency_hotkey = preset;
+                    self.settings.save();
+                    if let Err(msg) = self.hotkey.re_register(preset) {
+                        self.tray.show_notification(
+                            UiLocale::system().balloon_hotkey_conflict_title(),
+                            &msg,
+                            true,
+                        );
+                    }
+                    if let Ok(mut guard) = self.shared.hotkey_status.write() {
+                        *guard = self.hotkey.status();
+                    }
+                }
+                TrayAction::OpenConfigFolder => {
+                    let dir = ensure_config_files_exist();
+                    let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+                }
             }
-            let _ = self.shared.control_tx.send(ev);
         }
     }
 }
@@ -646,8 +765,10 @@ fn run_gui_thread(
         }],
     };
 
+    let settings = OverlaySettings::load_or_default();
+
     let hotkey = if config.enable_hotkey {
-        EmergencyHotkey::register(host_hwnd)
+        EmergencyHotkey::register_with_preferred(host_hwnd, settings.emergency_hotkey)
     } else {
         EmergencyHotkey::disabled(host_hwnd)
     };
@@ -671,8 +792,10 @@ fn run_gui_thread(
         monitors,
         overlays: Vec::new(),
         preview_window: None,
+        control_bar: None,
         preview_snapshot: None,
         state: VirtualCursorState::default(),
+        settings,
         animator: CursorAnimator::new(),
         timer_running: false,
         capture_hidden: false,
@@ -714,6 +837,7 @@ fn run_gui_thread(
     runtime.hotkey.unregister();
     runtime.overlays.clear();
     runtime.preview_window = None;
+    runtime.control_bar = None;
     global_registry().unregister(host_hwnd.0 as u64);
 
     if let Some(reply) = runtime.shutdown_reply.take() {
@@ -750,6 +874,12 @@ unsafe extern "system" fn host_wnd_proc(
                     || mouse_msg == WM_CONTEXTMENU
                 {
                     runtime.handle_tray_menu();
+                }
+                return LRESULT(0);
+            }
+            WM_APP_BAR_ACTION => {
+                if let Some(action) = FloatingBarAction::from_wparam(wparam.0) {
+                    runtime.handle_floating_bar_action(action);
                 }
                 return LRESULT(0);
             }

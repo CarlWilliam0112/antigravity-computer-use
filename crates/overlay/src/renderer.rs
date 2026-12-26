@@ -887,6 +887,31 @@ pub fn render_monitor_overlay(
     state: &VirtualCursorState,
     sample: &AnimationSample,
 ) -> bool {
+    render_monitor_overlay_styled(
+        surface,
+        monitor_bounds,
+        dpi_scale,
+        state,
+        sample,
+        palette::CYAN_BRIGHT,
+        1.0,
+        false,
+    )
+}
+
+/// Styled per-monitor overlay render supporting user cursor theme, cursor size multiplier,
+/// and optional suppression of the passive top banner when the interactive Floating Control Bar is shown.
+#[allow(clippy::too_many_arguments)]
+pub fn render_monitor_overlay_styled(
+    surface: &mut Surface<'_>,
+    monitor_bounds: PhysicalRect,
+    dpi_scale: f32,
+    state: &VirtualCursorState,
+    sample: &AnimationSample,
+    theme_accent: Rgba,
+    cursor_size_mul: f32,
+    suppress_top_banner: bool,
+) -> bool {
     surface.clear_transparent();
 
     // When Hidden or BackgroundPreview (rendered in its own preview window), keep desktop overlay clear
@@ -894,12 +919,12 @@ pub fn render_monitor_overlay(
     match state.visibility {
         CursorVisibility::Hidden => return false,
         CursorVisibility::BackgroundPreview => {
-            // Do NOT draw misleading clicks over occluding windows!
-            // If paused or emergency-stopped, only show the status pill in the monitor corner if relevant.
-            if matches!(
-                state.phase,
-                CursorPhase::Paused | CursorPhase::EmergencyStopped
-            ) {
+            if !suppress_top_banner
+                && matches!(
+                    state.phase,
+                    CursorPhase::Paused | CursorPhase::EmergencyStopped
+                )
+            {
                 return render_status_banner(surface, dpi_scale, state);
             }
             return false;
@@ -909,6 +934,7 @@ pub fn render_monitor_overlay(
 
     let mut drew_anything = false;
     let scale = dpi_scale.clamp(0.75, 3.0);
+    let cursor_scale = (scale * cursor_size_mul.clamp(0.7, 1.6)).clamp(0.75, 3.0);
 
     // 1. Target bounding-box highlight (ONLY in DesktopOverlay mode; never fake a click box in DockedEdge)
     if state.visibility == CursorVisibility::DesktopOverlay {
@@ -958,15 +984,15 @@ pub fn render_monitor_overlay(
             CursorPhase::Failed | CursorPhase::EmergencyStopped => palette::RED_ALERT,
             CursorPhase::Paused => palette::AMBER_WARN,
             _ if state.mode == ControlMode::ForegroundCollaboration => palette::FOREGROUND_ACCENT,
-            _ => palette::CYAN_BRIGHT,
+            _ => theme_accent,
         };
 
-        // 2b. Crisp macOS-style AI pointer arrow with dynamic phase/mode aura
-        surface.draw_mac_ai_arrow(lx, ly, scale, pill_border);
+        // 2b. Crisp macOS-style AI pointer arrow with dynamic phase/mode/theme aura & size
+        surface.draw_mac_ai_arrow(lx, ly, cursor_scale, pill_border);
 
         // 2c. Compact rounded "AI" pill badge next to cursor (native Windows system font)
-        let pill_x = (lx + 15.0 * scale).round() as i32;
-        let pill_y = (ly + 14.0 * scale).round() as i32;
+        let pill_x = (lx + 15.0 * cursor_scale).round() as i32;
+        let pill_y = (ly + 14.0 * cursor_scale).round() as i32;
 
         let badge_text = build_cursor_badge_text(state);
         let pill_rect = surface.draw_pill_badge(
@@ -1003,8 +1029,8 @@ pub fn render_monitor_overlay(
         drew_anything = true;
     }
 
-    // 3. Top status banner for Paused / EmergencyStopped / Foreground takeover mode
-    if render_status_banner(surface, scale, state) {
+    // 3. Top status banner (suppressed when interactive FloatingControlBar is visible to avoid overlap)
+    if !suppress_top_banner && render_status_banner(surface, scale, state) {
         drew_anything = true;
     }
 

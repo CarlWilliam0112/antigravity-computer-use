@@ -3,6 +3,7 @@
 //!
 //! Runs on the dedicated Win32 GUI message-loop thread, completely independent of MCP/tokio.
 
+use crate::settings::HotkeyPreset;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -20,24 +21,37 @@ pub struct HotkeyCandidate {
     pub vk: u32,
 }
 
-/// Ordered candidate list for Emergency Stop hotkey registration.
-pub fn default_hotkey_candidates() -> [HotkeyCandidate; 3] {
-    [
-        HotkeyCandidate {
+pub fn candidate_for_preset(preset: HotkeyPreset) -> HotkeyCandidate {
+    match preset {
+        HotkeyPreset::CtrlAltShiftEsc => HotkeyCandidate {
             label: "Ctrl+Alt+Shift+Esc",
             modifiers: MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
             vk: VK_ESCAPE.0 as u32,
         },
-        HotkeyCandidate {
+        HotkeyPreset::CtrlAltPause => HotkeyCandidate {
             label: "Ctrl+Alt+Pause",
             modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             vk: VK_PAUSE.0 as u32,
         },
-        HotkeyCandidate {
+        HotkeyPreset::CtrlShiftF12 => HotkeyCandidate {
             label: "Ctrl+Shift+F12",
             modifiers: MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
             vk: VK_F12.0 as u32,
         },
+        HotkeyPreset::AltShiftEsc => HotkeyCandidate {
+            label: "Alt+Shift+Esc",
+            modifiers: MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            vk: VK_ESCAPE.0 as u32,
+        },
+    }
+}
+
+/// Ordered candidate list for Emergency Stop hotkey registration.
+pub fn default_hotkey_candidates() -> [HotkeyCandidate; 3] {
+    [
+        candidate_for_preset(HotkeyPreset::CtrlAltShiftEsc),
+        candidate_for_preset(HotkeyPreset::CtrlAltPause),
+        candidate_for_preset(HotkeyPreset::CtrlShiftF12),
     ]
 }
 
@@ -53,7 +67,17 @@ pub struct EmergencyHotkey {
 impl EmergencyHotkey {
     /// Attempt to register the primary Emergency Stop hotkey, falling back cleanly on conflict.
     pub fn register(hwnd: HWND) -> Self {
-        let candidates = default_hotkey_candidates();
+        Self::register_with_preferred(hwnd, HotkeyPreset::CtrlAltShiftEsc)
+    }
+
+    /// Attempt to register `preferred` first, falling back through default candidates on conflict.
+    pub fn register_with_preferred(hwnd: HWND, preferred: HotkeyPreset) -> Self {
+        let mut candidates = vec![candidate_for_preset(preferred)];
+        for c in default_hotkey_candidates() {
+            if c.label != candidates[0].label {
+                candidates.push(c);
+            }
+        }
         let mut conflicts: Vec<String> = Vec::new();
 
         for candidate in candidates {
@@ -131,6 +155,43 @@ impl EmergencyHotkey {
     /// Whether a global Win32 hotkey is currently registered.
     pub fn is_registered(&self) -> bool {
         self.registered
+    }
+
+    /// Re-register the global Emergency Stop hotkey to a new user-selected preset.
+    pub fn re_register(&mut self, preferred: HotkeyPreset) -> Result<String, String> {
+        self.unregister();
+        let candidate = candidate_for_preset(preferred);
+        let res = unsafe {
+            RegisterHotKey(
+                Some(self.hwnd),
+                EMERGENCY_HOTKEY_ID,
+                candidate.modifiers,
+                candidate.vk,
+            )
+        };
+        match res {
+            Ok(()) => {
+                self.registered = true;
+                self.active_label = candidate.label.to_string();
+                self.conflict_warning = None;
+                Ok(self.active_label.clone())
+            }
+            Err(err) => {
+                // Fall back to default chain so the user never loses Emergency Stop!
+                let fallback = Self::register(self.hwnd);
+                self.registered = fallback.registered;
+                self.active_label = fallback.active_label.clone();
+                let msg = format!(
+                    "Hotkey '{}' conflicted ({}); active: {}",
+                    candidate.label,
+                    err.code(),
+                    self.active_label
+                );
+                self.conflict_warning = Some(msg.clone());
+                std::mem::forget(fallback); // ownership transferred to self (prevent double UnregisterHotKey)
+                Err(msg)
+            }
+        }
     }
 
     /// Explicitly unregister the hotkey (safe to call multiple times).
