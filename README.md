@@ -98,7 +98,7 @@ antigravity-computer-use/
 
 ### 意见反馈与联系作者
 
-在使用过程中如有任何建议、意见或问题反馈，欢迎通过邮箱 **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** 与我联系，或在 GitHub Issues 中提交反馈！
+在使用过程中如有任何建议、意见或问题反馈，欢迎通过邮箱 **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** 与我联系，或在 GitHub Issues 中提交反馈！此项目感谢Gemini大力支持！同时感谢ChatGPT的修补与优化！
 
 ---
 
@@ -134,7 +134,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-plugin.ps1 -Build -Fo
 
 ### Feedback & Contact
 
-If you have any suggestions, feedback, or issues while using this plugin, please contact me at **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** or open a GitHub Issue.
+If you have any suggestions, feedback, or issues while using this plugin, please contact me at **[yar3176697354@gmail.com](mailto:yar3176697354@gmail.com)** or open a GitHub Issue.Using Gemini to code,and GPT to fix.
 
 ## License
 
