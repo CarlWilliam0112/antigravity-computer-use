@@ -66,13 +66,14 @@ pub fn snapshot_isolation(target: &WindowIdentity) -> Result<IsolationSnapshot, 
     })
 }
 
-/// Verify that foreground HWND, keyboard focus HWND, real cursor position,
-/// clipboard sequence number, and target window identity were all preserved.
+/// Verify that the target window did NOT hijack foreground/keyboard focus,
+/// clipboard was not mutated, and target identity was preserved — while allowing
+/// the user to continue moving their own real mouse freely in Independent Mode.
 pub fn verify_isolation_preserved(
     before: &IsolationSnapshot,
     after: &IsolationSnapshot,
 ) -> Result<(), AcuError> {
-    before.verify_preserved(after).map_err(|violation| {
+    before.verify_no_target_hijack(after).map_err(|violation| {
         AcuError::new(
             ErrorCode::IsolationViolated,
             format!(

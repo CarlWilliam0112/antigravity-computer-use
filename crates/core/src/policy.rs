@@ -306,6 +306,43 @@ impl IsolationSnapshot {
             Err(IsolationViolation { reasons })
         }
     }
+
+    /// Live Independent-Mode verifier: permits the USER to move their own real mouse or switch
+    /// between their own apps freely while AI operates a background target, while STRICTLY
+    /// catching any focus/foreground hijack by the target window, clipboard mutation, or identity drift.
+    pub fn verify_no_target_hijack(
+        &self,
+        after: &IsolationSnapshot,
+    ) -> Result<(), IsolationViolation> {
+        let mut reasons = Vec::new();
+        let target_hwnd = after.target_identity.hwnd;
+        if self.foreground_hwnd != target_hwnd && after.foreground_hwnd == target_hwnd {
+            reasons.push(format!(
+                "target window 0x{:X} stole foreground from 0x{:X}",
+                target_hwnd, self.foreground_hwnd
+            ));
+        }
+        if self.foreground_focus_hwnd != target_hwnd && after.foreground_focus_hwnd == target_hwnd {
+            reasons.push(format!(
+                "target window 0x{:X} stole keyboard focus from 0x{:X}",
+                target_hwnd, self.foreground_focus_hwnd
+            ));
+        }
+        if self.clipboard_sequence_number != after.clipboard_sequence_number {
+            reasons.push(format!(
+                "clipboard sequence mutated: {} -> {}",
+                self.clipboard_sequence_number, after.clipboard_sequence_number
+            ));
+        }
+        if self.target_identity != after.target_identity {
+            reasons.push("target window identity changed mid-action".to_string());
+        }
+        if reasons.is_empty() {
+            Ok(())
+        } else {
+            Err(IsolationViolation { reasons })
+        }
+    }
 }
 
 /// Evaluates Step 3 (Decide) of the 7-step execution pipeline.
