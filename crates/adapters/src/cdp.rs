@@ -213,6 +213,9 @@ pub async fn discover_loopback_targets(port: u16) -> Result<Vec<CdpTargetInfo>, 
             ));
         }
         raw.extend_from_slice(&buf[..n]);
+        if http_response_complete(&raw) {
+            break;
+        }
     }
 
     let body = extract_http_body(&raw)?;
@@ -253,6 +256,37 @@ pub async fn verify_authorized_binding(
 
     validate_target_url(&matched.url)?;
     Ok(Some(matched))
+}
+
+fn http_response_complete(raw: &[u8]) -> bool {
+    let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(header_str) = std::str::from_utf8(&raw[..sep]) else {
+        return false;
+    };
+    let body = &raw[sep + 4..];
+
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in header_str.lines().skip(1) {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
+            if let Ok(len) = rest.trim().parse::<usize>() {
+                content_length = Some(len);
+            }
+        } else if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            is_chunked = true;
+        }
+    }
+
+    if let Some(len) = content_length {
+        return body.len() >= len;
+    }
+    if is_chunked {
+        return body.ends_with(b"0\r\n\r\n");
+    }
+    false
 }
 
 fn extract_http_body(raw: &[u8]) -> Result<Vec<u8>, AcuError> {
@@ -1332,6 +1366,7 @@ pub async fn launch_authorized_cdp_browser(
         .arg(format!("--user-data-dir={}", profile_dir.display()))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
+        .arg("--disable-sync")
         .arg("--new-window")
         .arg(&target_url)
         .stdin(std::process::Stdio::null())
@@ -1349,18 +1384,33 @@ pub async fn launch_authorized_cdp_browser(
         })?;
     let pid = child.id();
 
-    // Poll loopback `/json/list` until a page target is ready (up to 10s).
+    // Poll loopback `/json/list` until an authorized non-internal page target is ready (up to 10s).
+    let wants_web_url = target_url != "about:blank";
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut matched_target: Option<CdpTargetInfo> = None;
     while tokio::time::Instant::now() < deadline {
         if let Ok(targets) = discover_loopback_targets(port).await {
-            if let Some(t) = targets.into_iter().find(|t| {
-                t.target_type == "page"
-                    && !t.id.is_empty()
-                    && t.web_socket_debugger_url
-                        .as_deref()
-                        .is_some_and(|u| u.starts_with("ws://127.0.0.1:"))
-            }) {
+            let candidates: Vec<CdpTargetInfo> = targets
+                .into_iter()
+                .filter(|t| {
+                    t.target_type == "page"
+                        && !t.id.is_empty()
+                        && t.web_socket_debugger_url
+                            .as_deref()
+                            .is_some_and(|u| u.starts_with("ws://127.0.0.1:"))
+                        && validate_target_url(&t.url).is_ok()
+                })
+                .collect();
+            let chosen = if wants_web_url {
+                candidates
+                    .iter()
+                    .find(|t| t.url != "about:blank" && !t.url.is_empty())
+                    .cloned()
+                    .or_else(|| candidates.into_iter().next())
+            } else {
+                candidates.into_iter().next()
+            };
+            if let Some(t) = chosen {
                 matched_target = Some(t);
                 break;
             }
