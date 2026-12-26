@@ -28,8 +28,8 @@ pub use capture::{
 };
 pub use dpi::{enumerate_monitors, init_per_monitor_dpi_v2};
 pub use foreground_input::{
-    emergency_release_all_keys, has_user_intervened, reset_user_intervention,
-    set_intervention_notifier,
+    bring_window_to_foreground, emergency_release_all_keys, has_user_intervened,
+    reset_user_intervention, set_intervention_notifier,
 };
 pub use ocr::list_ocr_languages;
 pub use som::{

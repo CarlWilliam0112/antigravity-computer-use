@@ -434,6 +434,8 @@ impl ComputerUseEngine {
             };
             if fg_approved {
                 session_state.set_mode_locally(ControlMode::ForegroundCollaboration)?;
+                // User just explicitly authorized foreground takeover locally; bring the authorized window to front.
+                acu_windows_desktop::bring_window_to_foreground(live_identity.hwnd);
                 let _ = self.backend.set_user_intervention_monitor(true);
             } else {
                 notices.push(
