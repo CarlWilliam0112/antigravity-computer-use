@@ -23,8 +23,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 #[inline]
@@ -332,13 +332,13 @@ pub(crate) fn get_window_class_name(hwnd: HWND) -> String {
     }
 }
 
-/// Returns `true` if `hwnd` is a click-through transparent layered overlay (such as our own AI overlay).
+/// Returns `true` if `hwnd` is a click-through transparent layered overlay (such as our own AI overlay
+/// or GPU/IME HUD overlays).
 fn is_clickthrough_overlay_style(hwnd: HWND) -> bool {
     let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
     let has_layered = (ex & WS_EX_LAYERED.0) != 0;
     let has_transparent = (ex & WS_EX_TRANSPARENT.0) != 0;
-    let has_noactivate = (ex & WS_EX_NOACTIVATE.0) != 0;
-    has_layered && has_transparent && has_noactivate
+    has_layered && has_transparent
 }
 
 /// Compute exact Z-order occlusion for `hwnd` by walking `GetWindow(GW_HWNDPREV)` above it.
@@ -350,6 +350,12 @@ pub(crate) fn compute_window_z_occlusion(
     if unsafe { IsIconic(hwnd).as_bool() } || is_window_cloaked(hwnd) || target_bounds.is_empty() {
         return (WindowOcclusion::MinimizedOrCloaked, 1.0);
     }
+
+    let mut target_pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+    }
+    let is_foreground = unsafe { GetForegroundWindow() } == hwnd;
 
     let mut higher_rects = Vec::new();
     let mut cursor = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
@@ -370,7 +376,7 @@ pub(crate) fn compute_window_z_occlusion(
 
         if !skip {
             let cls = get_window_class_name(prev);
-            // Ignore invisible shell/desktop helper windows that don't actually occlude user apps.
+            // Ignore invisible shell/desktop/IME/GPU HUD helper windows that don't actually occlude user apps.
             let is_shell_helper = matches!(
                 cls.as_str(),
                 "Progman"
@@ -378,10 +384,22 @@ pub(crate) fn compute_window_z_occlusion(
                     | "Shell_TrayWnd"
                     | "Shell_SecondaryTrayWnd"
                     | "EdgeUiInputTopWndClass"
+                    | "Shell_InputSwitchTopLevelWindow"
+                    | "CEF-OSC-WIDGET"
+                    | "MSCTFIME UI"
+                    | "IME"
             );
             if !is_shell_helper {
+                let mut prev_pid: u32 = 0;
+                unsafe {
+                    GetWindowThreadProcessId(prev, Some(&mut prev_pid));
+                }
                 if let Some(bounds) = get_extended_window_bounds(prev) {
-                    if !bounds.is_empty() {
+                    // Ignore tiny same-process owned popups/tooltips (e.g. browser sync bubbles).
+                    let is_own_minor_popup = target_pid != 0
+                        && prev_pid == target_pid
+                        && bounds.area() * 4 < target_bounds.area();
+                    if !bounds.is_empty() && !is_own_minor_popup {
                         higher_rects.push(bounds);
                     }
                 }
@@ -391,7 +409,13 @@ pub(crate) fn compute_window_z_occlusion(
         cursor = unsafe { GetWindow(prev, GW_HWNDPREV) };
     }
 
-    compute_occlusion(target_bounds, &higher_rects)
+    let (occ, ratio) = compute_occlusion(target_bounds, &higher_rects);
+    // If this window is actively foreground and only grazed by a tiny (<8%) floating sliver,
+    // treat it as visible so the desktop AI cursor and cyan recognition box stay live on screen.
+    if is_foreground && occ == WindowOcclusion::PartiallyOccluded && ratio < 0.08 {
+        return (WindowOcclusion::Visible, ratio);
+    }
+    (occ, ratio)
 }
 
 fn resolve_monitor_and_dpi(
