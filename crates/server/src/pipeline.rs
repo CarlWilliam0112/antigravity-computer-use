@@ -399,9 +399,10 @@ impl ComputerUseEngine {
             None
         };
 
-        // Session ALWAYS starts in server-enforced Independent Mode!
+        // Session ALWAYS starts in server-enforced Independent Mode, pinning the exact live Win32 identity!
+        let live_identity = target_window.identity.clone();
         let mut session_state = SessionState::start(SessionConfig {
-            target_identity: identity.clone(),
+            target_identity: live_identity.clone(),
             cdp: cdp_binding,
             show_cursor: params.show_cursor,
         })?;
@@ -451,7 +452,7 @@ impl ComputerUseEngine {
         if params.show_cursor {
             let init_cursor = VirtualCursorState {
                 session_id: Some(session_id.clone()),
-                target_window: Some(identity),
+                target_window: Some(live_identity),
                 target_element_id: None,
                 target_bbox: Some(target_window.bounds),
                 position: target_window.bounds.center(),
