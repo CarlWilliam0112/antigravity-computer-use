@@ -465,6 +465,9 @@ impl GuiRuntime {
                         if let Some(ref mut pw) = self.preview_window {
                             pw.hide();
                         }
+                        if let Some(ref mut bar) = self.control_bar {
+                            bar.hide();
+                        }
                         self.set_timer_active(false);
                         // Ensure DWM compositor finishes presenting the hidden frame before capture!
                         unsafe {
