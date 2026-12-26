@@ -19,6 +19,7 @@ param(
     [string]$BinaryPath = '',
     [switch]$Build,
     [switch]$ResolveAbsoluteCommand,
+    [switch]$KeepPlaceholderCommand,
     [switch]$Force
 )
 
@@ -125,16 +126,25 @@ if (-not (Test-Path -LiteralPath $PluginsRoot)) {
 
 Copy-DirectoryRecursive -FromDir $SourceDir -ToDir $targetDir
 
-# Optional: resolve ${PLUGIN_ROOT}/bin/computer-use.exe into exact UTF-8 absolute path in installed mcp_config.json.
+# Default on Windows: resolve ${PLUGIN_ROOT}/bin/computer-use.exe into the exact UTF-8 absolute path
+# in the installed mcp_config.json, because Antigravity's native stdio launcher (fork/exec) expands
+# ${PLUGIN_ROOT} in args/env but does not expand placeholders inside `command`.
+# Pass -KeepPlaceholderCommand to retain the raw `${PLUGIN_ROOT}` string.
 $installedMcpPath = Join-Path $targetDir 'mcp_config.json'
-if ($ResolveAbsoluteCommand) {
-    $installedExe = (Join-Path (Join-Path $targetDir 'bin') 'computer-use.exe') -replace '\\', '/'
+$shouldResolveCommand = (-not $KeepPlaceholderCommand) -or $ResolveAbsoluteCommand
+if ($shouldResolveCommand) {
+    $installedExe = Join-Path (Join-Path $targetDir 'bin') 'computer-use.exe'
     $mcpObj = ([System.IO.File]::ReadAllText($installedMcpPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
     foreach ($srvProp in $mcpObj.mcpServers.PSObject.Properties) {
         $srv = $srvProp.Value
         if ($null -ne $srv -and $srv.PSObject.Properties.Match('command').Count -gt 0) {
             if ([string]$srv.command -like '*computer-use.exe') {
                 $srv.command = $installedExe
+            }
+        }
+        if ($null -ne $srv -and $srv.PSObject.Properties.Match('cwd').Count -gt 0) {
+            if ([string]$srv.cwd -like '*${PLUGIN_ROOT}*') {
+                $srv.cwd = $targetDir
             }
         }
     }

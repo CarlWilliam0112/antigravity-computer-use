@@ -3,7 +3,6 @@
     "antigravity-computer-use": {
       "command": "${PLUGIN_ROOT}/bin/computer-use.exe",
       "args": [],
-      "cwd": "${PLUGIN_ROOT}",
       "env": {
         "COMPUTER_USE_PLUGIN_ROOT": "${PLUGIN_ROOT}",
         "COMPUTER_USE_DATA_DIR": "${PLUGIN_DATA}",
