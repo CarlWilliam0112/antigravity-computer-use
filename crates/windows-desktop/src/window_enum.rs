@@ -151,7 +151,8 @@ pub(crate) fn query_process_metadata(hwnd: HWND) -> Result<ProcessMetadata, AcuE
         if OpenProcessToken(hproc, TOKEN_QUERY, &mut token).is_ok() {
             let target_elevated = query_token_elevation(token);
             let _ = CloseHandle(token);
-            target_elevated
+            // UIPI blocks automation ONLY when target is elevated and our process is NOT elevated.
+            target_elevated && !self_elevated
         } else {
             // If we could open PROCESS_QUERY_LIMITED_INFORMATION but cannot query token,
             // it's usually an elevated/protected process when we are non-elevated.
