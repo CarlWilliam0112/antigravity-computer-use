@@ -1,10 +1,10 @@
-//! `rmcp 3.17` MCP server exposing all 8 Windows Computer-Use tools over stdio.
+//! `rmcp 3.17` MCP server exposing all 10 Windows Computer-Use tools over stdio.
 
 use crate::pipeline::ComputerUseEngine;
 use crate::schemas::{
-    ActParams, LaunchBrowserParams, ListWindowsParams, ObserveParams, PointAtParams,
-    StartSessionParams, StopSessionParams, ToolErrorPayload, VerifyImagePipelineOutput,
-    VerifyImagePipelineParams, WaitForParams,
+    ActParams, LaunchBrowserParams, LaunchElectronAppParams, ListWindowsParams, ObserveParams,
+    PointAtParams, StartSessionParams, StopSessionParams, ToolErrorPayload,
+    VerifyImagePipelineOutput, VerifyImagePipelineParams, WaitForParams,
 };
 use crate::verify_image::generate_verification_challenge;
 use acu_core::{AcuError, ErrorCode};
@@ -185,6 +185,20 @@ impl ComputerUseMcpServer {
         Parameters(params): Parameters<LaunchBrowserParams>,
     ) -> Result<CallToolResult, ErrorData> {
         match self.engine.launch_browser(params).await {
+            Ok(out) => json_success(&out),
+            Err(err) => acu_error_result(err),
+        }
+    }
+
+    #[tool(
+        name = "launch_electron_app",
+        description = "Launch an isolated local Electron desktop application (.exe) with an ephemeral loopback CDP port (127.0.0.1) and isolated temp --user-data-dir (never touches personal app data). Returns window_identity, cdp_ws_url, and cdp_target_id ready for non-intrusive Independent-mode start_session."
+    )]
+    async fn launch_electron_app(
+        &self,
+        Parameters(params): Parameters<LaunchElectronAppParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match self.engine.launch_electron_app(params).await {
             Ok(out) => json_success(&out),
             Err(err) => acu_error_result(err),
         }

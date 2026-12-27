@@ -36,7 +36,9 @@ pub use som::{
     collect_sensitive_rects, draw_som_annotations, encode_rgba_to_png, redact_sensitive_rects,
     render_observation_image, ObservationImageOptions, RenderedObservationImage,
 };
-pub use window_enum::{extract_window_identity, is_current_process_elevated};
+pub use window_enum::{
+    extract_window_identity, find_browser_viewport_bounds, is_current_process_elevated,
+};
 
 use acu_core::{
     ActionKind, AcuError, IsolationSnapshot, LocalControlEvent, MonitorInfo, OcrResult, UiElement,

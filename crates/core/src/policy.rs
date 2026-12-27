@@ -85,12 +85,14 @@ pub struct CapabilityAllowlist {
 }
 
 impl CapabilityAllowlist {
-    /// Default verified allowlist for v1–v0.4 standard native Win32/UIA controls.
-    /// Every execution is still protected at runtime by pre/post `IsolationSnapshot` verification
-    /// and automatic capability tainting if any app version ever steals focus unexpectedly.
+    /// Default empirically verified allowlist of non-focus-stealing native Win32/UIA controls.
+    /// Unverified third-party/system apps are intentionally omitted so they cleanly route through
+    /// user `allowlist.json` or the Safe Auto-Probe workflow. Every execution is still protected
+    /// at runtime by pre/post `IsolationSnapshot` verification and automatic capability tainting.
     pub fn default_verified() -> Self {
         let mut list = Self::default();
-        // acu-test-app.exe: all standard native Win32 UIA controls (excludes Custom pure-canvas panel!)
+        // acu-test-app.exe: all empirically verified standard native Win32 UIA controls
+        // (excludes Custom pure-canvas panel!)
         for (role, pattern) in [
             (UiRole::Edit, UiPattern::Value),
             (UiRole::Button, UiPattern::Invoke),
@@ -104,68 +106,14 @@ impl CapabilityAllowlist {
             list.allow(CapabilityKey::new("acu-test-app.exe", "*", role, pattern));
         }
 
-        // notepad.exe: editor & standard controls (protected by runtime IsolationSnapshot auto-taint)
+        // notepad.exe: empirically verified non-focus-stealing editor text ValuePattern controls
         for (role, pattern) in [
             (UiRole::Edit, UiPattern::Value),
             (UiRole::Document, UiPattern::Value),
-            (UiRole::Button, UiPattern::Invoke),
-            (UiRole::CheckBox, UiPattern::Toggle),
-            (UiRole::List, UiPattern::Scroll),
         ] {
             list.allow(CapabilityKey::new("notepad.exe", "*", role, pattern));
         }
 
-        // explorer.exe: File Explorer lists, address/search edits, scroll & standard buttons
-        for (role, pattern) in [
-            (UiRole::List, UiPattern::Scroll),
-            (UiRole::ListItem, UiPattern::SelectionItem),
-            (UiRole::ListItem, UiPattern::Scroll),
-            (UiRole::Edit, UiPattern::Value),
-            (UiRole::Button, UiPattern::Invoke),
-        ] {
-            list.allow(CapabilityKey::new("explorer.exe", "*", role, pattern));
-        }
-
-        // Windows Calculator (calc.exe / CalculatorApp.exe): button invoke & toggles
-        for proc_name in ["calc.exe", "calculatorapp.exe"] {
-            list.allow(CapabilityKey::new(
-                proc_name,
-                "*",
-                UiRole::Button,
-                UiPattern::Invoke,
-            ));
-            list.allow(CapabilityKey::new(
-                proc_name,
-                "*",
-                UiRole::CheckBox,
-                UiPattern::Toggle,
-            ));
-        }
-
-        // wordpad.exe: standard Win32 rich-edit & toolbar controls
-        for (role, pattern) in [
-            (UiRole::Edit, UiPattern::Value),
-            (UiRole::Document, UiPattern::Value),
-            (UiRole::Button, UiPattern::Invoke),
-            (UiRole::CheckBox, UiPattern::Toggle),
-            (UiRole::ComboBox, UiPattern::SelectionItem),
-            (UiRole::List, UiPattern::Scroll),
-        ] {
-            list.allow(CapabilityKey::new("wordpad.exe", "*", role, pattern));
-        }
-
-        // mspaint.exe & taskmgr.exe: standard UIA buttons, tabs, lists, and checkboxes
-        for proc_name in ["mspaint.exe", "taskmgr.exe"] {
-            for (role, pattern) in [
-                (UiRole::Button, UiPattern::Invoke),
-                (UiRole::CheckBox, UiPattern::Toggle),
-                (UiRole::TabItem, UiPattern::SelectionItem),
-                (UiRole::List, UiPattern::Scroll),
-                (UiRole::ListItem, UiPattern::SelectionItem),
-            ] {
-                list.allow(CapabilityKey::new(proc_name, "*", role, pattern));
-            }
-        }
         list
     }
 
@@ -212,11 +160,82 @@ impl CapabilityAllowlist {
 "#
     }
 
+    /// Append a newly probed & user-approved `CapabilityKey` into an `allowlist.json` string,
+    /// deduplicating against existing `allow` entries and preserving existing `deny` entries.
+    pub fn append_allowed_key_to_json(
+        existing_json: &str,
+        key: CapabilityKey,
+    ) -> Result<String, String> {
+        let mut cfg: UserAllowlistFile = if existing_json.trim().is_empty() {
+            UserAllowlistFile::default()
+        } else {
+            serde_json::from_str(existing_json)
+                .map_err(|e| format!("Invalid allowlist.json: {e}"))?
+        };
+        let normalized = CapabilityKey::new(
+            key.process_name,
+            key.version_pattern,
+            key.control_role,
+            key.pattern,
+        );
+        let already_present = cfg.allow.iter().any(|existing| {
+            existing
+                .process_name
+                .eq_ignore_ascii_case(&normalized.process_name)
+                && existing.version_pattern == normalized.version_pattern
+                && existing.control_role == normalized.control_role
+                && existing.pattern == normalized.pattern
+        });
+        if !already_present {
+            cfg.allow.push(normalized);
+        }
+        let mut serialized = serde_json::to_string_pretty(&cfg)
+            .map_err(|e| format!("Failed to serialize allowlist.json: {e}"))?;
+        serialized.push('\n');
+        Ok(serialized)
+    }
+
     /// Runtime safeguard: if a combo unexpectedly steals foreground/focus/cursor/clipboard,
     /// immediately taint it so subsequent Independent Mode calls block it.
     pub fn taint(&mut self, process_name: &str, role: UiRole, pattern: UiPattern) {
         self.tainted
             .insert((process_name.to_ascii_lowercase(), role, pattern));
+    }
+
+    /// Returns `true` if the capability is explicitly denied or has been tainted at runtime.
+    pub fn is_denied_or_tainted(
+        &self,
+        process_name: &str,
+        app_version: Option<&str>,
+        role: UiRole,
+        pattern: UiPattern,
+    ) -> bool {
+        let proc_lc = process_name.to_ascii_lowercase();
+        if self.tainted.contains(&(proc_lc.clone(), role, pattern)) {
+            return true;
+        }
+        self.denied
+            .iter()
+            .any(|k| k.matches(&proc_lc, app_version, role, pattern))
+    }
+
+    /// Returns `true` when the capability is eligible for Safe Auto-Probe
+    /// (neither already allowed, nor denied, nor tainted).
+    pub fn can_auto_probe(
+        &self,
+        process_name: &str,
+        app_version: Option<&str>,
+        role: UiRole,
+        pattern: UiPattern,
+    ) -> bool {
+        if self.is_denied_or_tainted(process_name, app_version, role, pattern) {
+            return false;
+        }
+        let proc_lc = process_name.to_ascii_lowercase();
+        !self
+            .allowed
+            .iter()
+            .any(|k| k.matches(&proc_lc, app_version, role, pattern))
     }
 
     pub fn is_allowed(
@@ -226,17 +245,10 @@ impl CapabilityAllowlist {
         role: UiRole,
         pattern: UiPattern,
     ) -> bool {
+        if self.is_denied_or_tainted(process_name, app_version, role, pattern) {
+            return false;
+        }
         let proc_lc = process_name.to_ascii_lowercase();
-        if self.tainted.contains(&(proc_lc.clone(), role, pattern)) {
-            return false;
-        }
-        if self
-            .denied
-            .iter()
-            .any(|k| k.matches(&proc_lc, app_version, role, pattern))
-        {
-            return false;
-        }
         self.allowed
             .iter()
             .any(|k| k.matches(&proc_lc, app_version, role, pattern))
@@ -553,6 +565,7 @@ mod tests {
             app_version: Some("0.1.0".into()),
             bounds: PhysicalRect::new(100, 100, 900, 700),
             client_bounds: PhysicalRect::new(108, 132, 892, 692),
+            viewport_bounds: None,
             monitor_id: "mon_0".into(),
             dpi: 144,
             is_foreground: false,
@@ -724,5 +737,138 @@ mod tests {
         moved.foreground_hwnd = 0x200;
         let err = base.verify_preserved(&moved).unwrap_err();
         assert_eq!(err.reasons.len(), 2);
+    }
+
+    #[test]
+    fn default_verified_restricts_to_empirically_verified_apps_only() {
+        let list = CapabilityAllowlist::default_verified();
+
+        // Empirically verified: acu-test-app.exe standard controls & notepad.exe Edit/Document Value
+        assert!(list.is_allowed("acu-test-app.exe", None, UiRole::Edit, UiPattern::Value));
+        assert!(list.is_allowed("acu-test-app.exe", None, UiRole::Button, UiPattern::Invoke));
+        assert!(list.is_allowed("notepad.exe", None, UiRole::Edit, UiPattern::Value));
+        assert!(list.is_allowed("notepad.exe", None, UiRole::Document, UiPattern::Value));
+
+        // Unverified apps must NOT be in default_verified() so they go through allowlist.json or Safe Auto-Probe
+        for proc_name in [
+            "mspaint.exe",
+            "taskmgr.exe",
+            "wordpad.exe",
+            "calc.exe",
+            "calculatorapp.exe",
+            "explorer.exe",
+        ] {
+            assert!(
+                !list.is_allowed(proc_name, None, UiRole::Button, UiPattern::Invoke),
+                "{proc_name} Button/Invoke should not be in default_verified()"
+            );
+            assert!(
+                list.can_auto_probe(proc_name, None, UiRole::Button, UiPattern::Invoke),
+                "{proc_name} Button/Invoke should be eligible for Safe Auto-Probe"
+            );
+        }
+        assert!(!list.is_allowed("notepad.exe", None, UiRole::Button, UiPattern::Invoke));
+    }
+
+    #[test]
+    fn auto_probe_and_denied_or_tainted_helpers_cover_all_states() {
+        let mut list = CapabilityAllowlist::default_verified();
+
+        // Already allowed -> not denied/tainted, cannot auto-probe
+        assert!(!list.is_denied_or_tainted(
+            "acu-test-app.exe",
+            None,
+            UiRole::Button,
+            UiPattern::Invoke
+        ));
+        assert!(!list.can_auto_probe("acu-test-app.exe", None, UiRole::Button, UiPattern::Invoke));
+
+        // Unknown -> not denied/tainted, can auto-probe
+        assert!(!list.is_denied_or_tainted(
+            "calc.exe",
+            Some("11.2401"),
+            UiRole::Button,
+            UiPattern::Invoke
+        ));
+        assert!(list.can_auto_probe(
+            "calc.exe",
+            Some("11.2401"),
+            UiRole::Button,
+            UiPattern::Invoke
+        ));
+
+        // Explicitly denied -> denied_or_tainted = true, can_auto_probe = false
+        list.deny(CapabilityKey::new(
+            "calc.exe",
+            "11.*",
+            UiRole::Button,
+            UiPattern::Invoke,
+        ));
+        assert!(list.is_denied_or_tainted(
+            "calc.exe",
+            Some("11.2401"),
+            UiRole::Button,
+            UiPattern::Invoke
+        ));
+        assert!(!list.can_auto_probe(
+            "calc.exe",
+            Some("11.2401"),
+            UiRole::Button,
+            UiPattern::Invoke
+        ));
+
+        // Tainted -> denied_or_tainted = true, can_auto_probe = false, is_allowed = false
+        list.taint("notepad.exe", UiRole::Edit, UiPattern::Value);
+        assert!(list.is_denied_or_tainted("notepad.exe", None, UiRole::Edit, UiPattern::Value));
+        assert!(!list.can_auto_probe("notepad.exe", None, UiRole::Edit, UiPattern::Value));
+        assert!(!list.is_allowed("notepad.exe", None, UiRole::Edit, UiPattern::Value));
+    }
+
+    #[test]
+    fn append_allowed_key_to_json_persists_deduplicates_and_preserves_deny() {
+        let key1 = CapabilityKey::new("Calc.EXE", "*", UiRole::Button, UiPattern::Invoke);
+        let from_empty = CapabilityAllowlist::append_allowed_key_to_json("", key1.clone())
+            .expect("empty json should initialize cleanly");
+        let parsed: UserAllowlistFile = serde_json::from_str(&from_empty).unwrap();
+        assert_eq!(parsed.allow.len(), 1);
+        assert_eq!(parsed.allow[0].process_name, "calc.exe");
+        assert!(parsed.deny.is_empty());
+
+        // Deduplicates duplicate entry regardless of case
+        let deduped = CapabilityAllowlist::append_allowed_key_to_json(&from_empty, key1)
+            .expect("dedup should succeed");
+        let parsed_dedup: UserAllowlistFile = serde_json::from_str(&deduped).unwrap();
+        assert_eq!(parsed_dedup.allow.len(), 1);
+
+        // Preserves existing deny entries while appending a new allow key
+        let with_deny = r#"{
+  "allow": [],
+  "deny": [
+    {
+      "process_name": "danger.exe",
+      "version_pattern": "*",
+      "control_role": "button",
+      "pattern": "invoke"
+    }
+  ]
+}"#;
+        let updated = CapabilityAllowlist::append_allowed_key_to_json(
+            with_deny,
+            CapabilityKey::new("explorer.exe", "*", UiRole::List, UiPattern::Scroll),
+        )
+        .expect("append with deny should succeed");
+
+        let mut list = CapabilityAllowlist::default();
+        let loaded = list.load_from_json_str(&updated).unwrap();
+        assert_eq!(loaded, 2);
+        assert!(list.is_allowed("explorer.exe", None, UiRole::List, UiPattern::Scroll));
+        assert!(list.is_denied_or_tainted("danger.exe", None, UiRole::Button, UiPattern::Invoke));
+
+        // Invalid JSON returns Err
+        assert!(CapabilityAllowlist::append_allowed_key_to_json(
+            "{not valid json",
+            CapabilityKey::new("a.exe", "*", UiRole::Button, UiPattern::Invoke),
+        )
+        .is_err());
     }
 }

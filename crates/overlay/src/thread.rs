@@ -14,7 +14,7 @@ use crate::hotkey::{EmergencyHotkey, EMERGENCY_HOTKEY_ID};
 use crate::i18n::UiLocale;
 use crate::preview::BackgroundPreviewWindow;
 use crate::registry::global_registry;
-use crate::settings::{ensure_config_files_exist, OverlaySettings};
+use crate::settings::{ensure_config_files_exist, AnimationSpeedPreset, OverlaySettings};
 use crate::tray::{TrayAction, TrayController, WM_APP_TRAY};
 use crate::window::MonitorOverlayWindow;
 use acu_core::{
@@ -23,7 +23,7 @@ use acu_core::{
 };
 use std::cell::Cell;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Once, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -48,6 +48,8 @@ static REGISTER_HOST_CLASS: Once = Once::new();
 const WM_APP_CMD: u32 = WM_APP + 0x10;
 const WM_APP_TARGET_MOVED: u32 = WM_APP + 0x13;
 const TIMER_ANIMATION_ID: usize = 0xAC02;
+const TIMER_RESIZE_DEBOUNCE_ID: usize = 0xAC03;
+const RESIZE_DEBOUNCE_MS: u32 = 300;
 
 thread_local! {
     static GUI_HOST_HWND: Cell<isize> = const { Cell::new(0) };
@@ -166,6 +168,8 @@ pub struct InitSummary {
 pub struct SharedOverlayState {
     pub wda_excluded_all: AtomicBool,
     pub capture_hidden: AtomicBool,
+    pub animate_ms: AtomicU32,
+    pub auto_probe_enabled: AtomicBool,
     pub latest_state: RwLock<VirtualCursorState>,
     pub hotkey_status: RwLock<(String, Option<String>)>,
     pub control_tx: broadcast::Sender<LocalControlEvent>,
@@ -189,6 +193,8 @@ impl OverlayThread {
         let shared = Arc::new(SharedOverlayState {
             wda_excluded_all: AtomicBool::new(false),
             capture_hidden: AtomicBool::new(false),
+            animate_ms: AtomicU32::new(AnimationSpeedPreset::default().animate_ms()),
+            auto_probe_enabled: AtomicBool::new(false),
             latest_state: RwLock::new(VirtualCursorState::default()),
             hotkey_status: RwLock::new(("Initializing".to_string(), None)),
             control_tx,
@@ -288,6 +294,7 @@ struct GuiRuntime {
     emergency_latched: bool,
     target_track_hook: Option<(u32, u64, HWINEVENTHOOK)>,
     last_tracked_window_bounds: Option<PhysicalRect>,
+    pending_resize_notify: Option<(u64, PhysicalRect)>,
     pending_motion_waiter: Option<mpsc::SyncSender<()>>,
     tray: TrayController,
     hotkey: EmergencyHotkey,
@@ -447,6 +454,25 @@ impl GuiRuntime {
         self.set_timer_active(need_timer);
     }
 
+    fn cancel_resize_debounce(&mut self) {
+        if self.pending_resize_notify.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.host_hwnd), TIMER_RESIZE_DEBOUNCE_ID);
+            }
+        }
+    }
+
+    fn handle_resize_debounce_timer(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.host_hwnd), TIMER_RESIZE_DEBOUNCE_ID);
+        }
+        if let Some((hwnd, bounds)) = self.pending_resize_notify.take() {
+            let _ = self.shared.control_tx.send(LocalControlEvent {
+                kind: LocalControlEventKind::TargetWindowResized { hwnd, bounds },
+            });
+        }
+    }
+
     fn unhook_target_location(&mut self) {
         if let Some((_, _, hook)) = self.target_track_hook.take() {
             if !hook.is_invalid() {
@@ -456,6 +482,7 @@ impl GuiRuntime {
             }
         }
         self.last_tracked_window_bounds = None;
+        self.cancel_resize_debounce();
     }
 
     fn sync_target_location_hook(&mut self) {
@@ -502,10 +529,10 @@ impl GuiRuntime {
     }
 
     fn handle_target_window_moved_or_resized(&mut self, moved_hwnd: usize) {
-        let Some(target_id) = self.state.target_window.as_ref() else {
+        let Some(target_hwnd) = self.state.target_window.as_ref().map(|t| t.hwnd) else {
             return;
         };
-        if target_id.hwnd as usize != moved_hwnd {
+        if target_hwnd as usize != moved_hwnd {
             return;
         }
         if self.state.session_id.is_none() || self.state.visibility == CursorVisibility::Hidden {
@@ -521,7 +548,7 @@ impl GuiRuntime {
             return;
         }
 
-        let Some(new_bounds) = query_live_window_bounds(target_id.hwnd) else {
+        let Some(new_bounds) = query_live_window_bounds(target_hwnd) else {
             return;
         };
         if new_bounds.is_empty() {
@@ -532,6 +559,17 @@ impl GuiRuntime {
             return;
         }
         self.last_tracked_window_bounds = Some(new_bounds);
+
+        // Schedule / reset 300ms debounced TargetWindowResized notification whenever bounds change.
+        self.pending_resize_notify = Some((target_hwnd, new_bounds));
+        unsafe {
+            let _ = SetTimer(
+                Some(self.host_hwnd),
+                TIMER_RESIZE_DEBOUNCE_ID,
+                RESIZE_DEBOUNCE_MS,
+                None,
+            );
+        }
 
         let now = Instant::now();
         if unsafe { GetForegroundWindow() } == hwnd {
@@ -677,6 +715,7 @@ impl GuiRuntime {
                 }
                 OverlayCommand::ClearSession { done_tx } => {
                     self.release_motion_waiter();
+                    self.cancel_resize_debounce();
                     self.unhook_target_location();
                     self.animator.reset();
                     self.preview_snapshot = None;
@@ -699,6 +738,7 @@ impl GuiRuntime {
                 }
                 OverlayCommand::Shutdown { done_tx } => {
                     self.release_motion_waiter();
+                    self.cancel_resize_debounce();
                     self.unhook_target_location();
                     self.set_timer_active(false);
                     self.tray.remove();
@@ -788,7 +828,10 @@ impl GuiRuntime {
                 self.update_tray_tooltip();
                 self.render_frame(Instant::now());
             }
-            LocalControlEventKind::UserInterventionDetected => {}
+            LocalControlEventKind::UserInterventionDetected
+            | LocalControlEventKind::TargetWindowResized { .. }
+            | LocalControlEventKind::AnimationSpeedChanged { .. }
+            | LocalControlEventKind::AutoProbeSettingChanged { .. } => {}
         }
         let _ = self.shared.control_tx.send(ev);
     }
@@ -846,6 +889,17 @@ impl GuiRuntime {
                     self.settings.save();
                     self.render_frame(Instant::now());
                 }
+                TrayAction::ToggleAutoProbe => {
+                    self.settings.auto_probe_controls = !self.settings.auto_probe_controls;
+                    self.settings.save();
+                    let enabled = self.settings.auto_probe_controls;
+                    self.shared
+                        .auto_probe_enabled
+                        .store(enabled, Ordering::Release);
+                    let _ = self.shared.control_tx.send(LocalControlEvent {
+                        kind: LocalControlEventKind::AutoProbeSettingChanged { enabled },
+                    });
+                }
                 TrayAction::SetTheme(theme) => {
                     self.settings.cursor_theme = theme;
                     self.settings.save();
@@ -855,6 +909,16 @@ impl GuiRuntime {
                     self.settings.cursor_size = sz;
                     self.settings.save();
                     self.render_frame(Instant::now());
+                }
+                TrayAction::SetAnimationSpeed(preset) => {
+                    self.settings.animation_speed = preset;
+                    self.settings.save();
+                    let animate_ms = preset.animate_ms();
+                    self.shared.animate_ms.store(animate_ms, Ordering::Release);
+                    self.animator.set_speed_scale(preset.ripple_scale());
+                    let _ = self.shared.control_tx.send(LocalControlEvent {
+                        kind: LocalControlEventKind::AnimationSpeedChanged { animate_ms },
+                    });
                 }
                 TrayAction::SetHotkey(preset) => {
                     self.settings.emergency_hotkey = preset;
@@ -975,6 +1039,15 @@ fn run_gui_thread(
     };
 
     let settings = OverlaySettings::load_or_default();
+    shared
+        .animate_ms
+        .store(settings.animation_speed.animate_ms(), Ordering::Release);
+    shared
+        .auto_probe_enabled
+        .store(settings.auto_probe_controls, Ordering::Release);
+
+    let mut animator = CursorAnimator::new();
+    animator.set_speed_scale(settings.animation_speed.ripple_scale());
 
     let hotkey = if config.enable_hotkey {
         EmergencyHotkey::register_with_preferred(host_hwnd, settings.emergency_hotkey)
@@ -1005,12 +1078,13 @@ fn run_gui_thread(
         preview_snapshot: None,
         state: VirtualCursorState::default(),
         settings,
-        animator: CursorAnimator::new(),
+        animator,
         timer_running: false,
         capture_hidden: false,
         emergency_latched: false,
         target_track_hook: None,
         last_tracked_window_bounds: None,
+        pending_resize_notify: None,
         pending_motion_waiter: None,
         tray,
         hotkey,
@@ -1076,6 +1150,10 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_TIMER if wparam.0 == TIMER_ANIMATION_ID => {
                 runtime.render_frame(Instant::now());
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIMER_RESIZE_DEBOUNCE_ID => {
+                runtime.handle_resize_debounce_timer();
                 return LRESULT(0);
             }
             WM_HOTKEY if wparam.0 as i32 == EMERGENCY_HOTKEY_ID => {

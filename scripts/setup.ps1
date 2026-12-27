@@ -3,9 +3,10 @@
     One-click setup & health check for Antigravity Computer Use (Windows 11 x64).
 .DESCRIPTION
     Automatically detects Windows display language (Simplified Chinese / English),
-    stops any running older computer-use.exe, installs the plugin into
+    signals any running computer-use.exe to exit gracefully via Local\AcuGracefulShutdown
+    (falling back to forced stop for pre-v0.5 binaries), installs the plugin into
     %USERPROFILE%\.gemini\config\plugins\antigravity-computer-use\ (never touching
-    config.json), verifies all 8 MCP tools via --self-test-headless, and checks
+    config.json), verifies all 10 MCP tools via --self-test-headless, and checks
     installed Windows OCR language packs.
 #>
 [CmdletBinding()]
@@ -31,7 +32,7 @@ function Msg([string]$zh, [string]$en) {
 }
 
 Write-Host '================================================================' -ForegroundColor Cyan
-Write-Host (Msg '  Antigravity Computer Use (v0.4.1 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.4.1 Preview) — One-Click Setup') -ForegroundColor Cyan
+Write-Host (Msg '  Antigravity Computer Use (v0.5 Preview) — 一键配置工具' '  Antigravity Computer Use (v0.5 Preview) — One-Click Setup') -ForegroundColor Cyan
 Write-Host '================================================================' -ForegroundColor Cyan
 Write-Host ''
 
@@ -46,29 +47,99 @@ if (-not (Test-Path -LiteralPath $installScript -PathType Leaf)) {
     throw (Msg "未找到安装脚本：$installScript" "install-plugin.ps1 not found at: $installScript")
 }
 
-# 2. Gracefully stop any running computer-use.exe so binary upgrade never locks
-Write-Host (Msg '[1/4] 检查并停止正在运行的旧版插件服务...' '[1/4] Checking for running computer-use.exe instances...') -ForegroundColor Yellow
-$running = Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue
-if ($running) {
-    $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-    Write-Host (Msg '      已停止旧进程，准备覆盖升级。' '      Stopped existing process for clean upgrade.') -ForegroundColor Gray
+# 2. Gracefully signal any running computer-use.exe via Win32 named event before falling back to Stop-Process
+Write-Host (Msg '[1/4] 检查并平滑停止正在运行的旧版插件服务...' '[1/4] Checking for running computer-use.exe instances...') -ForegroundColor Yellow
+$running = @(Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue)
+if ($running.Count -gt 0) {
+    $gracefulSignaled = $false
+    try {
+        [System.Threading.EventWaitHandle]$ev = $null
+        if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\AcuGracefulShutdown', [ref]$ev)) {
+            try {
+                $null = $ev.Set()
+                $gracefulSignaled = $true
+            } finally {
+                if ($null -ne $ev) { $ev.Dispose() }
+            }
+        }
+    } catch {
+        $gracefulSignaled = $false
+    }
+
+    if ($gracefulSignaled) {
+        Write-Host (Msg '      已触发平滑退出信号（Local\AcuGracefulShutdown），等待服务安全关闭...' '      Signaled Local\AcuGracefulShutdown; waiting up to 2500ms for clean exit...') -ForegroundColor Gray
+        $deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $stillRunning = @(Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue)
+            if ($stillRunning.Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+
+    $remaining = @(Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        $remaining | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+        Write-Host (Msg '      旧版进程未在超时内退出，已安全终止以继续升级。' '      Older process did not exit within timeout; stopped for clean upgrade.') -ForegroundColor Gray
+    } else {
+        Write-Host (Msg '      旧版插件服务已平滑退出（退出码 0）。' '      Existing computer-use.exe exited gracefully.') -ForegroundColor Gray
+    }
 } else {
     Write-Host (Msg '      无冲突进程。' '      No running instance found.') -ForegroundColor Gray
 }
 
-# 3. Run install-plugin.ps1 -Force (resolves exact UTF-8 absolute path in mcp_config.json)
-Write-Host (Msg '[2/4] 安装插件至 Antigravity 插件目录（不修改 config.json）...' '[2/4] Installing plugin into Antigravity plugins directory (config.json untouched)...') -ForegroundColor Yellow
+# 3. Run install-plugin.ps1 -Force (installs into bin\v<version>\computer-use.exe & updates mcp_config.json)
+Write-Host (Msg '[2/4] 安装插件至 Antigravity 插件目录（版本隔离目录，不修改 config.json）...' '[2/4] Installing plugin into Antigravity plugins directory (versioned bin, config.json untouched)...') -ForegroundColor Yellow
 $installArgs = @{ Force = $true }
 if ($Build) { $installArgs['Build'] = $true }
 & $installScript @installArgs
 
-# 4. Run live --self-test-headless on installed binary
+# 4. Resolve installed versioned binary path from installed plugin.json (with fallback to mcp_config.json / bin\computer-use.exe)
 $installedDir = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.gemini') 'config') 'plugins\antigravity-computer-use'
-$installedExe = Join-Path $installedDir 'bin\computer-use.exe'
+$installedExe = $null
+
+$installedManifestPath = Join-Path $installedDir 'plugin.json'
+if (Test-Path -LiteralPath $installedManifestPath -PathType Leaf) {
+    try {
+        $installedManifest = ([System.IO.File]::ReadAllText($installedManifestPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+        if ($installedManifest.PSObject.Properties.Match('version').Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$installedManifest.version)) {
+            $safeVer = (([string]$installedManifest.version).Trim() -replace '[\\/:*?"<>|\s]+', '_')
+            $candidateVersionedExe = Join-Path (Join-Path (Join-Path $installedDir 'bin') "v$safeVer") 'computer-use.exe'
+            if (Test-Path -LiteralPath $candidateVersionedExe -PathType Leaf) {
+                $installedExe = $candidateVersionedExe
+            }
+        }
+    } catch {}
+}
+
+if ([string]::IsNullOrWhiteSpace($installedExe)) {
+    $installedMcpPath = Join-Path $installedDir 'mcp_config.json'
+    if (Test-Path -LiteralPath $installedMcpPath -PathType Leaf) {
+        try {
+            $installedMcp = ([System.IO.File]::ReadAllText($installedMcpPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json
+            foreach ($srvProp in $installedMcp.mcpServers.PSObject.Properties) {
+                $cmd = [string]$srvProp.Value.command
+                if (-not [string]::IsNullOrWhiteSpace($cmd) -and (Test-Path -LiteralPath $cmd -PathType Leaf)) {
+                    $installedExe = $cmd
+                    break
+                }
+            }
+        } catch {}
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($installedExe)) {
+    $installedExe = Join-Path (Join-Path $installedDir 'bin') 'computer-use.exe'
+}
+
+if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+    throw (Msg "未找到已安装的插件可执行文件：$installedExe" "Installed computer-use.exe not found at: $installedExe")
+}
 
 Write-Host ''
-Write-Host (Msg '[3/4] 验证已安装 MCP 服务自检（9 个工具 / DPI V2 / stdio 洁净度）...' '[3/4] Running headless self-test on installed computer-use.exe...') -ForegroundColor Yellow
+Write-Host (Msg '[3/4] 验证已安装 MCP 服务自检（10 个工具 / DPI V2 / stdio 洁净度）...' '[3/4] Running headless self-test on installed computer-use.exe (10 tools / DPI V2 / clean stdio)...') -ForegroundColor Yellow
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $installedExe
 $psi.Arguments = '--self-test-headless'
@@ -88,7 +159,7 @@ if ($proc.ExitCode -ne 0 -or $stdoutText.Length -ne 0) {
     Write-Host $stderrText -ForegroundColor Red
     throw (Msg "自检失败（ExitCode=$($proc.ExitCode), StdoutBytes=$($stdoutText.Length)）。" "Self-test failed (ExitCode=$($proc.ExitCode), StdoutBytes=$($stdoutText.Length)).")
 }
-Write-Host (Msg '      自检通过：MCP 工具就绪（含一键受控浏览器与 OCR SoM），Per-Monitor DPI V2 正常，stdout 零污染！' '      Self-test PASSED: MCP tools ready (incl. launch_browser & OCR SoM), Per-Monitor DPI V2 active, 0 stdout leaks!') -ForegroundColor Green
+Write-Host (Msg '      自检通过：10 个 MCP 工具就绪（含受控浏览器/Electron 启动与 OCR SoM），Per-Monitor DPI V2 正常，stdout 零污染！' '      Self-test PASSED: 10 MCP tools ready (incl. launch_browser, launch_electron_app & OCR SoM), Per-Monitor DPI V2 active, 0 stdout leaks!') -ForegroundColor Green
 
 # 5. Check installed Windows OCR language packs (informational)
 Write-Host (Msg '[4/4] 检查本机 Windows OCR 语言包...' '[4/4] Checking installed Windows OCR language packs...') -ForegroundColor Yellow
@@ -109,10 +180,11 @@ try {
 
 Write-Host ''
 Write-Host '================================================================' -ForegroundColor Green
-Write-Host (Msg '  配置完成！Antigravity Computer Use v0.4.1 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.4.1 Preview is ready') -ForegroundColor Green
+Write-Host (Msg '  配置完成！Antigravity Computer Use v0.5 Preview 已就绪' '  Setup Complete! Antigravity Computer Use v0.5 Preview is ready') -ForegroundColor Green
 Write-Host '================================================================' -ForegroundColor Green
 Write-Host (Msg "  安装目录 : $installedDir" "  Installed: $installedDir")
+Write-Host (Msg "  程序路径 : $installedExe" "  Binary   : $installedExe")
 Write-Host (Msg '  紧急停止 : Ctrl+Alt+Shift+Esc 或将鼠标甩至屏幕左上角' '  Stop Key : Ctrl+Alt+Shift+Esc or move mouse to top-left corner')
-Write-Host (Msg '  下一步   : 打开或重启 Antigravity，在插件页确认 Computer Use (Windows) 与 acu (9 tools) 已启用' '  Next Step: Open/refresh Antigravity and confirm Computer Use (Windows) + acu (9 tools) are enabled')
+Write-Host (Msg '  下一步   : 打开或重启 Antigravity，在插件页确认 Computer Use (Windows) 与 acu (10 tools) 已启用' '  Next Step: Open/refresh Antigravity and confirm Computer Use (Windows) + acu (10 tools) are enabled')
 Write-Host (Msg '  建议反馈 : yar3176697354@gmail.com' '  Feedback : yar3176697354@gmail.com')
 Write-Host ''

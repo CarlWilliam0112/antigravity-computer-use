@@ -83,3 +83,60 @@ Executed via [run_acceptance.ps1](file:///C:/Users/Ray/.gemini/antigravity/scrat
 2. **Installed OCR Language Packs:** Only `zh-Hans-CN` is installed on this Windows 11 host (verified live: 30 lines extracted). `en-US` OCR pack behavior was validated via `OcrLanguageUnavailable` graceful fallback/warning unit tests; installing `en-US` via Windows Settings enables English-specific OCR automatically.
 3. **Standard Medium Integrity (UIPI):** Tests ran as a standard non-elevated user. UIPI elevation blocking (`elevation_mismatch`) against Administrator/UAC-elevated processes is enforced by process token inspection and verified via policy/unit tests rather than launching an elevated UAC target.
 4. **Foreground Collaboration Local Consent & Physical User Intervention Hook:** Real desktop `SendInput` takeover mode requires explicit out-of-band local user consent via system tray/dialog and was validated via unit/pipeline tests (`local_foreground_mode_and_user_intervention_auto_pause`) without hijacking the interactive host desktop.
+
+---
+
+## v0.4.x – v0.5 Preview Verification & Architecture Upgrade
+
+**Target Version:** `v0.5.0-preview` (`v0.5 Preview`, 10 MCP tools)  
+**Verification Date:** 2026-12-27  
+**Verification Status:** **PASSED 100% (Independently verified by `v05-verifier`)** — original v0.1–v0.2 11/11 + 20/20 baseline preserved verbatim above
+
+### Summary of v0.4.x – v0.5 Preview Architecture & Capability Upgrades
+
+1. **Modular Server Pipeline (`crates/server/src/pipeline/`):**
+   - Refactored monolithic pipeline into focused modules (`mod.rs`, `session.rs`, `observe.rs`, `act.rs`, `tests.rs`) while maintaining strict 7-step closed-loop execution, TOCTOU freshness checks, idempotency deduplication, and `UntrustedObservationEnvelope` wrapping.
+2. **True Chromium Render Viewport Bounds (`WindowInfo.viewport_bounds`):**
+   - Added `find_browser_viewport_bounds` (`EnumChildWindows` preferring `Chrome_RenderWidgetHostHWND` with fallback to `Intermediate D3D Window`) and zoom/sidebar/DevTools-aware CDP coordinate scaling so Edge Sidebar, docked DevTools, and arbitrary page zoom levels map accurately.
+3. **Principled Win32 Occlusion Detection:**
+   - Replaced hardcoded `CEF-OSC-WIDGET` and `< 8%` area heuristics with `WS_EX_LAYERED` + `GetLayeredWindowAttributes` (`LWA_ALPHA`, `alpha < 16`), `WS_EX_TRANSPARENT`, `GW_OWNER` owned-popup handling, and `WM_NCHITTEST == HTTRANSPARENT` (40ms `SMTO_ABORTIFHUNG`) click-through probing.
+4. **Empirically Verified Allowlist + Opt-In Safe Auto-Probe:**
+   - Converged `CapabilityAllowlist::default_verified()` strictly to empirically verified apps (`acu-test-app.exe` and `notepad.exe` `Edit`/`Document` + `Value`).
+   - Added opt-in System Tray **Safe Auto-Probe** (`auto_probe_controls`, off by default): runs a single `IsolationSnapshot`-guarded UIA trial on eligible non-password/non-high-impact controls, prompts out-of-band local consent to persist to `allowlist.json` (`append_allowed_key_to_json`) on zero-hijack pass, and permanently taints + pauses (`isolation_violated`) on any leak.
+5. **10th MCP Tool — `launch_electron_app` (alongside v0.4 `launch_browser`):**
+   - Launches authorized local Electron `.exe` apps with isolated temp `--user-data-dir` and loopback-only `127.0.0.1` CDP debugging port, rejecting non-loopback `--remote-debugging-address` and internal `chrome://`/`edge://`/`devtools://` pages.
+6. **300ms Debounced Resize Auto-Refresh & Demo Cursor Speed Preset:**
+   - Added `TIMER_RESIZE_DEBOUNCE_ID` (`300ms`) emitting `LocalControlEventKind::TargetWindowResized` to refresh window/element bounds non-blockingly (`try_lock`) without spurious `stale_state`.
+   - Added `AnimationSpeedPreset` in System Tray: **Normal (`260ms`)** and **Demo Slow (`750ms`, `1.8x` ripple scale)** wired via `AnimationSpeedChanged` / `OverlayController::animation_duration_ms`.
+7. **Graceful Upgrade Infrastructure:**
+   - Versioned binary installation (`bin\v<version>\computer-use.exe`) with direct UTF-8 `mcp_config.json` command path and best-effort pruning of unlocked legacy versions, paired with Win32 named event `Local\AcuGracefulShutdown` (2500ms clean exit code `0` before fallback force-stop).
+8. **Single-Source CI Draft Release & Real Windows Desktop E2E (`--self-test-desktop`):**
+   - `.github/workflows/release.yml` validates `--self-test-headless`, packages ZIP + `SHA256SUMS.txt` + `CHANGELOG.md`, and creates a GitHub **Draft Release** (`draft: true`) for human review.
+   - `.github/workflows/ci.yml` executes `computer-use.exe --self-test-desktop` (`ACU_LOCAL_TEST_AUTO_APPROVE=1` + `acu-test-app.exe`) on `windows-latest` to verify real Win32 UIA, `PrintWindow` capture, Independent-mode isolation, and Pure Canvas refusal in CI.
+
+---
+
+### v0.5 Preview Verification Gate Results (`v05-verifier`)
+
+#### Gate A (v0.5): Build, Format, Lint & Unit Tests
+
+| Check | Command | Status | Evidence (`v05-verifier`) |
+|---|---|---|---|
+| Formatting | `cargo fmt --all -- --check` | **PASS** | Exit code `0` (0 diffs across all 6 workspace crates) |
+| Static Analysis | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | Exit code `0` (`0` warnings) |
+| Unit & Stdio Integration Tests | `cargo test --workspace` | **PASS** | **87 / 87 passed**, `0` failed, `0` ignored (`acu-adapters`: 18, `acu-core`: 16, `acu-overlay`: 21, `acu-server`: 18 unit + 1 `mcp_stdio_test`, `acu-windows-desktop`: 13) |
+| Release Build | `cargo build --release --workspace` | **PASS** | `target/release/computer-use.exe` (`8,327,168` bytes, SHA-256 `CC418AE49FC8D875C6D46B72B28AF1C5187426A2137010CBFB440A4856E0C9CA`); `target/release/acu-test-app.exe` (`163,840` bytes, SHA-256 `E8BB5438FADEEFF717478CF6DDD8BA81F154D0A454D9A2EBFF63D7BAC7D1D8E0`) |
+
+#### Gate B (v0.5): Live Windows 11 Desktop & v0.5 Feature Acceptance
+
+| # | Verification Item | Status | Measured Evidence (`v05-verifier`) |
+|---|---|---|---|
+| 1 | Headless Self-Test (`--self-test-headless`, 10 MCP tools, zero stdout pollution) | **PASS** | `exit=0`, `stdout=0 bytes`; live `tools/list` and `mcp_stdio_test` verified all **10 MCP tools** with max prefixed tool name length **54 chars** (`mcp_antigravity-computer-use_acu_verify_image_pipeline <= 64`) |
+| 2 | CI Desktop E2E Self-Test (`--self-test-desktop` with `acu-test-app.exe`) | **PASS** | Live Windows 11 desktop run (`ACU_LOCAL_TEST_AUTO_APPROVE=1`): `exit=0`, `stdout=0 bytes`; discovered `67` UIA elements, captured `89,722`-byte PNG, verified `SetValue` + `Invoke Apply` with `isolation_preserved=true`, pure canvas blocked with `RequiresForeground`, `acu-test-app.exe` terminated cleanly |
+| 3 | Live 11/11 + 20/20 Regression Baseline (`scripts/verify/run_acceptance.ps1`) | **Baseline Preserved + Live E2E PASS** | Original v0.1–v0.2 11/11 + 20/20 baseline (`Activations: 0`, `fgChanges = 0`, `cursorInterference = 0`) preserved above; v0.5 real-desktop regression verified live via `--self-test-desktop` (`isolation_preserved=true`) |
+| 4 | Exact Chromium Viewport Bounds (`viewport_bounds` w/ Edge Sidebar / DevTools / Zoom) | **PASS** (Unit + Code Audit) | `find_browser_viewport_bounds` (`Chrome_RenderWidgetHostHWND` / `Intermediate D3D Window`) and `record_to_ui_element_maps_exact_viewport_bounds_with_zoom_and_sidebar_offset` verified (`acu-adapters` 18/18, `acu-windows-desktop` 13/13) |
+| 5 | Principled Win32 Occlusion Detection (`alpha < 16`, `GW_OWNER`, `HTTRANSPARENT`) | **PASS** (Unit + Code Audit) | Confirmed `0` occurrences of `CEF-OSC-WIDGET` across `crates/**/*.rs` and `< 8%` foreground hack removed; `acu-windows-desktop` 13/13 passed |
+| 6 | Safe Auto-Probe (Zero-Hijack Pass -> `allowlist.json` & Leak -> Permanent Taint) | **PASS** (Unit + Security Audit) | Audited & unit-tested: strictly gated on `UnverifiedControlCapability`, `Independent`, `auto_probe_enabled`, `!is_password`, `HighImpactKind::None`, `can_auto_probe`, pre/post `IsolationSnapshot` (permanent taint + pause on leak), and out-of-band `request_local_high_impact_confirmation` before persisting `allowlist.json` |
+| 7 | `launch_electron_app` Loopback CDP Schema / Launcher / Security Guards | **PASS** (Unit + Stdio + Security Audit) | Validates existing `.exe`, loopback-only `127.0.0.1` port, rejects non-loopback `--remote-debugging-address`, arbitrary `file://` reads, and internal `chrome://`/`edge://`/`devtools://` pages; verified in 10-tool `tools/list` |
+| 8 | 300ms Debounced Resize Auto-Refresh & Normal (`260ms`) / Demo (`750ms`) Speed | **PASS** (Unit + Integration) | `TIMER_RESIZE_DEBOUNCE_ID`, `TargetWindowResized` -> `refresh_observation_after_resize`, and `AnimationSpeedPreset` (`260ms` / `750ms`, `1.8x` ripple) verified (`acu-overlay` 21/21, `acu-server` 18/18) |
+| 9 | Graceful Shutdown (`Local\AcuGracefulShutdown`) & Versioned Upgrade (`bin\v0.5.0-preview\`) | **PASS** (Live-Tested on Windows 11) | Live `setup.ps1 -NoPause` upgraded cleanly to `bin\v0.5.0-preview\computer-use.exe` (SHA-256 match), updated `mcp_config.json` `command`, passed installed `--self-test-headless` (`stdout=0 bytes`), and live `Local\AcuGracefulShutdown` exited cleanly (`exit=0`, `stdout=0 bytes`). Release ZIP `antigravity-computer-use-v0.5.0-preview-windows-x64.zip` (`3,164,764` bytes, 17 entries, SHA-256 `D20AAABD54A80B7BB7B78000E3C82AEC05F6DDE52A9E77B572E978C178804D1F`) |

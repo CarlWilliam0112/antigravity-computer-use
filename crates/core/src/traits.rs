@@ -48,6 +48,9 @@ pub enum LocalControlEventKind {
     EmergencyStopTriggered { source: String },
     ModeChangedLocally { new_mode: ControlMode },
     UserInterventionDetected,
+    TargetWindowResized { hwnd: u64, bounds: PhysicalRect },
+    AnimationSpeedChanged { animate_ms: u32 },
+    AutoProbeSettingChanged { enabled: bool },
 }
 
 /// Implemented by `acu-windows-desktop`.
@@ -123,6 +126,14 @@ pub trait OverlayController: Send + Sync {
     fn subscribe_control_events(&self) -> tokio::sync::broadcast::Receiver<LocalControlEvent>;
     /// Report configured emergency-stop hotkey & any conflict detected at registration.
     fn emergency_hotkey_status(&self) -> (String, Option<String>);
+    /// Current animation duration in milliseconds for virtual cursor movement.
+    fn animation_duration_ms(&self) -> u32 {
+        260
+    }
+    /// Whether Safe Auto-Probe for unverified controls is locally enabled.
+    fn auto_probe_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// Implemented by `acu-adapters` (separates Locate from Act).

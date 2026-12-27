@@ -31,6 +31,13 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --workspace
 
+      - name: Verify headless self-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\target\release\computer-use.exe --self-test-headless
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package Windows x64 Release ZIP & SHA256SUMS
         shell: pwsh
         run: |
@@ -40,7 +47,7 @@ jobs:
           $stage = Join-Path $PWD "dist\_ci_release_$tag"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item .\dist\antigravity-computer-use (Join-Path $stage 'antigravity-computer-use') -Recurse -Force
-          Copy-Item .\scripts\setup.ps1, .\scripts\install-plugin.ps1, .\scripts\uninstall-plugin.ps1, .\target\release\acu-test-app.exe, .\README.md, .\LICENSE -Destination $stage -Force
+          Copy-Item .\scripts\setup.ps1, .\scripts\install-plugin.ps1, .\scripts\uninstall-plugin.ps1, .\target\release\acu-test-app.exe, .\README.md, .\CHANGELOG.md, .\LICENSE -Destination $stage -Force
           Get-ChildItem -Path .\scripts -Filter '*.bat' | Copy-Item -Destination $stage -Force
           $zipName = "antigravity-computer-use-$tag-windows-x64.zip"
           $zipPath = Join-Path $PWD "dist\$zipName"
@@ -50,9 +57,10 @@ jobs:
           $testHash = (Get-FileHash .\target\release\acu-test-app.exe -Algorithm SHA256).Hash
           "$zipHash  $zipName`n$exeHash  antigravity-computer-use/bin/computer-use.exe`n$testHash  acu-test-app.exe`n" | Set-Content -Path .\dist\SHA256SUMS.txt -Encoding UTF8 -NoNewline
 
-      - name: Create GitHub Release
+      - name: Create GitHub Draft Release
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           prerelease: ${{ contains(github.ref_name, 'preview') || contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
           generate_release_notes: true
           files: |

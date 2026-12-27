@@ -2,7 +2,7 @@
   "name": "antigravity-computer-use",
   "displayName": "Computer Use (Windows)",
   "description": "Safe, observable Windows desktop and browser automation with an independent visible AI cursor. Defaults to non-intrusive Independent mode that preserves your mouse, keyboard focus, foreground window, and clipboard.",
-  "version": "0.4.1-preview",
+  "version": "0.5.0-preview",
   "author": {
     "name": "CarlWilliam0112",
     "url": "https://github.com/CarlWilliam0112"

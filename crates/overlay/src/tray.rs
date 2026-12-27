@@ -11,7 +11,9 @@
 
 use crate::i18n::UiLocale;
 use crate::renderer::{palette, Surface};
-use crate::settings::{CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings};
+use crate::settings::{
+    AnimationSpeedPreset, CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings,
+};
 use acu_core::{ControlMode, CursorPhase, LocalControlEvent, LocalControlEventKind};
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -44,6 +46,7 @@ const CMD_PAUSE: u32 = 1003;
 const CMD_RESUME: u32 = 1004;
 const CMD_EMERGENCY_STOP: u32 = 1005;
 const CMD_TOGGLE_FLOATING_BAR: u32 = 1010;
+const CMD_TOGGLE_AUTO_PROBE: u32 = 1015;
 const CMD_THEME_CYAN: u32 = 1020;
 const CMD_THEME_EMERALD: u32 = 1021;
 const CMD_THEME_VIOLET: u32 = 1022;
@@ -51,6 +54,8 @@ const CMD_THEME_AMBER: u32 = 1023;
 const CMD_SIZE_SMALL: u32 = 1030;
 const CMD_SIZE_STANDARD: u32 = 1031;
 const CMD_SIZE_LARGE: u32 = 1032;
+const CMD_SPEED_NORMAL: u32 = 1035;
+const CMD_SPEED_DEMO: u32 = 1036;
 const CMD_HK_CTRL_ALT_SHIFT_ESC: u32 = 1040;
 const CMD_HK_CTRL_ALT_PAUSE: u32 = 1041;
 const CMD_HK_CTRL_SHIFT_F12: u32 = 1042;
@@ -62,8 +67,10 @@ const CMD_OPEN_CONFIG_DIR: u32 = 1050;
 pub enum TrayAction {
     Control(LocalControlEvent),
     ToggleFloatingBar,
+    ToggleAutoProbe,
     SetTheme(CursorTheme),
     SetCursorSize(CursorSizePreset),
+    SetAnimationSpeed(AnimationSpeedPreset),
     SetHotkey(HotkeyPreset),
     OpenConfigFolder,
 }
@@ -261,6 +268,18 @@ impl TrayController {
             };
             append_menu_item(hmenu, bar_flags, CMD_TOGGLE_FLOATING_BAR as usize, bar_lbl);
 
+            let auto_probe_flags = if settings.auto_probe_controls {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            append_menu_item(
+                hmenu,
+                auto_probe_flags,
+                CMD_TOGGLE_AUTO_PROBE as usize,
+                locale.tray_auto_probe_controls(),
+            );
+
             // Cursor Theme submenu
             if let Ok(theme_menu) = CreatePopupMenu() {
                 for (theme, cmd) in [
@@ -294,6 +313,27 @@ impl TrayController {
                     append_menu_item(size_menu, flags, cmd as usize, sz.display_name(locale));
                 }
                 append_menu_item(hmenu, MF_POPUP, size_menu.0 as usize, size_lbl);
+            }
+
+            // Animation Speed submenu
+            if let Ok(speed_menu) = CreatePopupMenu() {
+                for (speed, cmd) in [
+                    (AnimationSpeedPreset::Normal, CMD_SPEED_NORMAL),
+                    (AnimationSpeedPreset::Demo, CMD_SPEED_DEMO),
+                ] {
+                    let flags = if settings.animation_speed == speed {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    append_menu_item(speed_menu, flags, cmd as usize, speed.display_name(locale));
+                }
+                append_menu_item(
+                    hmenu,
+                    MF_POPUP,
+                    speed_menu.0 as usize,
+                    locale.tray_animation_speed(),
+                );
             }
 
             // Emergency Hotkey submenu
@@ -367,6 +407,7 @@ impl TrayController {
                     },
                 })),
                 CMD_TOGGLE_FLOATING_BAR => Some(TrayAction::ToggleFloatingBar),
+                CMD_TOGGLE_AUTO_PROBE => Some(TrayAction::ToggleAutoProbe),
                 CMD_THEME_CYAN => Some(TrayAction::SetTheme(CursorTheme::Cyan)),
                 CMD_THEME_EMERALD => Some(TrayAction::SetTheme(CursorTheme::Emerald)),
                 CMD_THEME_VIOLET => Some(TrayAction::SetTheme(CursorTheme::Violet)),
@@ -374,6 +415,10 @@ impl TrayController {
                 CMD_SIZE_SMALL => Some(TrayAction::SetCursorSize(CursorSizePreset::Small)),
                 CMD_SIZE_STANDARD => Some(TrayAction::SetCursorSize(CursorSizePreset::Standard)),
                 CMD_SIZE_LARGE => Some(TrayAction::SetCursorSize(CursorSizePreset::Large)),
+                CMD_SPEED_NORMAL => {
+                    Some(TrayAction::SetAnimationSpeed(AnimationSpeedPreset::Normal))
+                }
+                CMD_SPEED_DEMO => Some(TrayAction::SetAnimationSpeed(AnimationSpeedPreset::Demo)),
                 CMD_HK_CTRL_ALT_SHIFT_ESC => {
                     Some(TrayAction::SetHotkey(HotkeyPreset::CtrlAltShiftEsc))
                 }

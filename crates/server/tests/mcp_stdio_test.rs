@@ -1,6 +1,6 @@
 //! End-to-end stdio JSON-RPC integration test spawning the real `computer-use.exe --headless`
 //! binary and driving `initialize` -> `notifications/initialized` -> `tools/list` -> `tools/call`
-//! for all 8 MCP tools while asserting strict stdout JSON-RPC hygiene (zero stray output!).
+//! for all 10 MCP tools while asserting strict stdout JSON-RPC hygiene (zero stray output!).
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -24,7 +24,7 @@ fn read_json_line(reader: &mut BufReader<std::process::ChildStdout>) -> Value {
 }
 
 #[test]
-fn stdio_mcp_protocol_all_8_tools_and_image_pipeline() {
+fn stdio_mcp_protocol_all_10_tools_and_image_pipeline() {
     let exe = env!("CARGO_BIN_EXE_computer-use");
 
     let mut child = Command::new(exe)
@@ -69,7 +69,7 @@ fn stdio_mcp_protocol_all_8_tools_and_image_pipeline() {
         }),
     );
 
-    // 3. tools/list — verify all 8 required tools are exposed
+    // 3. tools/list — verify all 10 required tools are exposed and within the 64-char MCP tool name limit
     send_json_line(
         &mut stdin,
         &json!({
@@ -83,6 +83,12 @@ fn stdio_mcp_protocol_all_8_tools_and_image_pipeline() {
     assert_eq!(list_resp["id"], 2);
     let tools = list_resp["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names.len(),
+        10,
+        "Expected exactly 10 tools in tools/list, got {}: {names:?}",
+        names.len()
+    );
     for expected in [
         "list_windows",
         "start_session",
@@ -93,10 +99,19 @@ fn stdio_mcp_protocol_all_8_tools_and_image_pipeline() {
         "stop_session",
         "verify_image_pipeline",
         "launch_browser",
+        "launch_electron_app",
     ] {
         assert!(
             names.contains(&expected),
             "Missing tool '{expected}' in tools/list: {names:?}"
+        );
+    }
+    for name in &names {
+        let prefixed = format!("mcp_antigravity-computer-use_acu_{name}");
+        assert!(
+            prefixed.len() <= 64,
+            "Prefixed MCP tool name '{prefixed}' exceeds 64 chars ({} chars)",
+            prefixed.len()
         );
     }
 

@@ -57,6 +57,10 @@ pub struct WindowInfo {
     /// `DWMWA_EXTENDED_FRAME_BOUNDS` in virtual desktop physical pixels.
     pub bounds: PhysicalRect,
     pub client_bounds: PhysicalRect,
+    /// Exact physical screen rect of the browser's web content viewport
+    /// (`Chrome_RenderWidgetHostHWND` or `Intermediate D3D Window`), if present.
+    #[serde(default)]
+    pub viewport_bounds: Option<PhysicalRect>,
     pub monitor_id: String,
     pub dpi: u32,
     pub is_foreground: bool,
@@ -156,5 +160,37 @@ mod tests {
         let (status2, ratio2) = compute_occlusion(target, &[partial]);
         assert_eq!(status2, WindowOcclusion::PartiallyOccluded);
         assert!((ratio2 - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn window_info_viewport_bounds_defaults_when_omitted_in_json() {
+        let legacy_json = serde_json::json!({
+            "identity": { "hwnd": 100, "pid": 42, "process_creation_time_100ns": 12345 },
+            "title": "Edge",
+            "class_name": "Chrome_WidgetWin_1",
+            "process_name": "msedge.exe",
+            "app_version": null,
+            "bounds": { "left": 0, "top": 0, "right": 1200, "bottom": 900 },
+            "client_bounds": { "left": 8, "top": 32, "right": 1192, "bottom": 892 },
+            "monitor_id": "mon_0",
+            "dpi": 96,
+            "is_foreground": true,
+            "is_minimized": false,
+            "is_elevated": false,
+            "occlusion": "visible",
+            "occluded_ratio": 0.0
+        });
+        let parsed: WindowInfo =
+            serde_json::from_value(legacy_json).expect("legacy WindowInfo JSON should parse");
+        assert_eq!(parsed.viewport_bounds, None);
+
+        let mut with_vp = parsed.clone();
+        with_vp.viewport_bounds = Some(PhysicalRect::new(8, 110, 1192, 892));
+        let roundtrip: WindowInfo =
+            serde_json::from_str(&serde_json::to_string(&with_vp).unwrap()).unwrap();
+        assert_eq!(
+            roundtrip.viewport_bounds,
+            Some(PhysicalRect::new(8, 110, 1192, 892))
+        );
     }
 }

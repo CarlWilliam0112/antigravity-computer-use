@@ -26,7 +26,7 @@ pub use registry::{all_overlay_hwnds, global_registry, is_overlay_hwnd, OverlayH
 pub use renderer::{blend_premultiplied_over, premultiply_rgba, Rgba, Surface};
 pub use settings::{
     allowlist_file_path, ensure_config_files_exist, settings_file_path, user_config_dir,
-    CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings,
+    AnimationSpeedPreset, CursorSizePreset, CursorTheme, HotkeyPreset, OverlaySettings,
 };
 pub use thread::OverlayConfig;
 
@@ -187,6 +187,24 @@ impl OverlayManager {
         show_local_confirmation_dialog(title, &body, true)
     }
 
+    /// Current virtual cursor animation duration in milliseconds (reflects Normal vs Demo preset).
+    pub fn animation_duration_ms(&self) -> u32 {
+        self.inner
+            .lock()
+            .ok()
+            .map(|t| t.shared().animate_ms.load(Ordering::Acquire))
+            .unwrap_or_else(|| AnimationSpeedPreset::default().animate_ms())
+    }
+
+    /// Whether Independent-Mode Safe Auto-Probe for unverified controls is locally enabled.
+    pub fn auto_probe_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .map(|t| t.shared().auto_probe_enabled.load(Ordering::Acquire))
+            .unwrap_or(false)
+    }
+
     /// Explicitly shut down the overlay GUI thread and clean up all Win32 resources.
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.inner.lock() {
@@ -266,6 +284,14 @@ impl OverlayController for OverlayManager {
                     Some("Overlay unavailable".into()),
                 )
             })
+    }
+
+    fn animation_duration_ms(&self) -> u32 {
+        OverlayManager::animation_duration_ms(self)
+    }
+
+    fn auto_probe_enabled(&self) -> bool {
+        OverlayManager::auto_probe_enabled(self)
     }
 }
 
@@ -375,6 +401,15 @@ mod tests {
         // Verify global emergency stop hotkey status is reported
         let (hk_label, _hk_warn) = overlay.emergency_hotkey_status();
         assert!(!hk_label.is_empty());
+
+        // Verify OverlayController speed & auto-probe accessors match OverlayManager
+        assert!(matches!(overlay.animation_duration_ms(), 260 | 750));
+        let ctrl: &dyn OverlayController = &overlay;
+        assert_eq!(
+            ctrl.animation_duration_ms(),
+            overlay.animation_duration_ms()
+        );
+        assert_eq!(ctrl.auto_probe_enabled(), overlay.auto_probe_enabled());
 
         // Verify every layered overlay/preview window has click-through non-activating styles & hit-test responses,
         // and the interactive floating control bar has non-activating topmost styles without WS_EX_TRANSPARENT.

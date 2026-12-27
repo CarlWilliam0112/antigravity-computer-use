@@ -93,6 +93,19 @@ impl CursorAnimator {
         self.current_pos
     }
 
+    /// Scale click ripple and feedback badge durations cleanly (e.g., `1.0` Normal, `1.8` Demo).
+    pub fn set_speed_scale(&mut self, scale: f64) {
+        let clamped = if scale.is_finite() {
+            scale.clamp(0.25, 5.0)
+        } else {
+            1.0
+        };
+        self.ripple_duration =
+            Duration::from_millis(((CLICK_RIPPLE_DURATION_MS as f64) * clamped).round() as u64);
+        self.feedback_duration =
+            Duration::from_millis(((FEEDBACK_PULSE_DURATION_MS as f64) * clamped).round() as u64);
+    }
+
     /// Start moving smoothly toward `target` over `animate_ms` milliseconds.
     /// Returns `true` if a multi-frame motion animation was started, `false` if snapped immediately.
     pub fn set_target(&mut self, target: PhysicalPoint, animate_ms: u32, now: Instant) -> bool {
@@ -277,6 +290,25 @@ mod tests {
         assert!(rp > 0.45 && rp < 0.55);
 
         let done = anim.sample(t0 + Duration::from_millis(CLICK_RIPPLE_DURATION_MS + 10));
+        assert!(done.ripple_progress.is_none());
+        assert!(!done.is_animating);
+    }
+
+    #[test]
+    fn speed_scale_extends_ripple_and_feedback_durations() {
+        let mut anim = CursorAnimator::new();
+        anim.set_speed_scale(1.8);
+        let t0 = Instant::now();
+        anim.set_target(PhysicalPoint::new(50, 50), 0, t0);
+        anim.trigger_phase(CursorPhase::Clicking, t0);
+
+        // Still active well past the normal 460ms ripple duration when scaled by 1.8 (828ms)
+        let mid = anim.sample(t0 + Duration::from_millis(CLICK_RIPPLE_DURATION_MS + 50));
+        assert!(mid.is_animating);
+        assert!(mid.ripple_progress.is_some());
+
+        // Completes cleanly after scaled duration
+        let done = anim.sample(t0 + Duration::from_millis(900));
         assert!(done.ripple_progress.is_none());
         assert!(!done.is_animating);
     }

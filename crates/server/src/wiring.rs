@@ -164,6 +164,17 @@ pub fn build_production_engine() -> anyhow::Result<Arc<ComputerUseEngine>> {
         }
     }) as Arc<dyn Fn() + Send + Sync>);
 
+    let overlay_for_shutdown = Arc::clone(&overlay);
+    let shutdown_hook = Some(Arc::new(move || {
+        overlay_for_shutdown.shutdown();
+    }) as Arc<dyn Fn() + Send + Sync>);
+
+    let initial_animate_ms = overlay.animation_duration_ms().max(1);
+
+    // Load optional user-configured Independent-mode allowlist from `%APPDATA%\antigravity-computer-use\allowlist.json`
+    let _ = acu_overlay::ensure_config_files_exist();
+    let allowlist_path = acu_overlay::allowlist_file_path();
+
     let engine = ComputerUseEngine::new(
         backend_trait,
         overlay_trait,
@@ -171,11 +182,10 @@ pub fn build_production_engine() -> anyhow::Result<Arc<ComputerUseEngine>> {
         Some(Arc::new(ProductionCdpFactory)),
     )
     .with_hooks(capture_exclusion_query, stop_cleanup_hook)
-    .with_animate_ms(260);
+    .with_shutdown_hook(shutdown_hook)
+    .with_allowlist_path(allowlist_path.clone())
+    .with_animate_ms(initial_animate_ms);
 
-    // Load optional user-configured Independent-mode allowlist from `%APPDATA%\antigravity-computer-use\allowlist.json`
-    let _ = acu_overlay::ensure_config_files_exist();
-    let allowlist_path = acu_overlay::allowlist_file_path();
     if let Ok(raw) = std::fs::read_to_string(&allowlist_path) {
         if let Ok(mut policy) = engine.policy_engine().write() {
             match policy.allowlist.load_from_json_str(&raw) {

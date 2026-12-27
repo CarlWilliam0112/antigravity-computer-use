@@ -14,6 +14,7 @@ use acu_core::{
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -57,6 +58,7 @@ impl Default for HeadlessState {
                     app_version: Some("11.2409".into()),
                     bounds: PhysicalRect::new(50, 50, 900, 700),
                     client_bounds: PhysicalRect::new(58, 90, 892, 692),
+                    viewport_bounds: None,
                     monitor_id: "\\\\.\\DISPLAY1".into(),
                     dpi: 144,
                     is_foreground: true,
@@ -73,6 +75,7 @@ impl Default for HeadlessState {
                     app_version: Some("0.1.0".into()),
                     bounds: PhysicalRect::new(960, 120, 1660, 720),
                     client_bounds: PhysicalRect::new(968, 160, 1652, 712),
+                    viewport_bounds: None,
                     monitor_id: "\\\\.\\DISPLAY1".into(),
                     dpi: 144,
                     is_foreground: false,
@@ -485,6 +488,8 @@ pub struct HeadlessOverlayController {
     pub previews: Arc<Mutex<Vec<Option<PreviewSnapshot>>>>,
     pub feedback: FeedbackLog,
     pub capture_hidden: Arc<Mutex<bool>>,
+    pub animate_ms: Arc<AtomicU32>,
+    pub auto_probe: Arc<AtomicBool>,
     pub tx: broadcast::Sender<LocalControlEvent>,
     /// Optional hook to mutate `HeadlessState` right when cursor animates (to test TOCTOU).
     pub on_animate_hook: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -498,6 +503,8 @@ impl HeadlessOverlayController {
             previews: Arc::new(Mutex::new(Vec::new())),
             feedback: Arc::new(Mutex::new(Vec::new())),
             capture_hidden: Arc::new(Mutex::new(false)),
+            animate_ms: Arc::new(AtomicU32::new(0)),
+            auto_probe: Arc::new(AtomicBool::new(false)),
             tx,
             on_animate_hook: None,
         }
@@ -505,6 +512,14 @@ impl HeadlessOverlayController {
 
     pub fn emit_local_event(&self, event: LocalControlEvent) {
         let _ = self.tx.send(event);
+    }
+
+    pub fn set_animation_duration_ms(&self, ms: u32) {
+        self.animate_ms.store(ms, Ordering::Release);
+    }
+
+    pub fn set_auto_probe_enabled(&self, enabled: bool) {
+        self.auto_probe.store(enabled, Ordering::Release);
     }
 }
 
@@ -547,6 +562,14 @@ impl OverlayController for HeadlessOverlayController {
 
     fn emergency_hotkey_status(&self) -> (String, Option<String>) {
         ("Ctrl+Alt+Shift+Escape".into(), None)
+    }
+
+    fn animation_duration_ms(&self) -> u32 {
+        self.animate_ms.load(Ordering::Acquire)
+    }
+
+    fn auto_probe_enabled(&self) -> bool {
+        self.auto_probe.load(Ordering::Acquire)
     }
 }
 

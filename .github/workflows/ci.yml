@@ -32,5 +32,18 @@ jobs:
       - name: Verify release build & headless self-test
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cargo build --release --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release\computer-use.exe --self-test-headless
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify real Windows desktop E2E self-test
+        shell: pwsh
+        env:
+          ACU_LOCAL_TEST_AUTO_APPROVE: '1'
+          ACU_TEST_APP_EXE: '.\target\release\acu-test-app.exe'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\target\release\computer-use.exe --self-test-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

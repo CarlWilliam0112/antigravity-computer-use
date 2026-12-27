@@ -644,6 +644,7 @@ mod tests {
             app_version: Some("0.1.0".into()),
             bounds: PhysicalRect::new(0, 0, 800, 600),
             client_bounds: PhysicalRect::new(8, 32, 792, 592),
+            viewport_bounds: None,
             monitor_id: "mon_0".into(),
             dpi: 144,
             is_foreground: false,

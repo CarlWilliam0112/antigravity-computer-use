@@ -1,4 +1,4 @@
-//! MCP tool input/output DTOs with `schemars::JsonSchema` derives for all 8 tools.
+//! MCP tool input/output DTOs with `schemars::JsonSchema` derives for all 10 tools.
 
 use acu_core::{
     ActionKind, ControlMode, CursorVisibility, ElementLocator, ErrorCode, ImageMapping,
@@ -331,6 +331,37 @@ pub struct LaunchBrowserParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct LaunchBrowserOutput {
     pub browser: String,
+    pub pid: u32,
+    pub port: u16,
+    pub profile_dir: String,
+    pub window_identity: Option<WindowIdentity>,
+    pub window_title: Option<String>,
+    pub cdp_ws_url: String,
+    pub cdp_target_id: String,
+    pub page_url: String,
+    pub page_title: String,
+    pub next_step_hint: String,
+}
+
+// ============================================================================
+// Tool 10: launch_electron_app
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchElectronAppParams {
+    /// Absolute path to an existing local Electron desktop application `.exe` executable.
+    pub app_path: String,
+    /// Optional extra command-line arguments (non-loopback `--remote-debugging-address` is rejected).
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    /// Optional isolated profile tag under `%TEMP%` (never touches your personal app profile).
+    #[serde(default)]
+    pub profile_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchElectronAppOutput {
+    pub app_name: String,
     pub pid: u32,
     pub port: u16,
     pub profile_dir: String,

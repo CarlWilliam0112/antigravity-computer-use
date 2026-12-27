@@ -195,6 +195,26 @@ impl UiLocale {
         }
     }
 
+    pub fn tray_animation_speed(self) -> &'static str {
+        match self {
+            Self::ZhHans => "光标演示速度",
+            Self::ZhHant => "游標簡報速度",
+            Self::Ja => "カーソルデモ速度",
+            Self::Ko => "커서 데모 속도",
+            Self::En => "Cursor Speed",
+        }
+    }
+
+    pub fn tray_auto_probe_controls(self) -> &'static str {
+        match self {
+            Self::ZhHans => "独立模式自动试探安全控件",
+            Self::ZhHant => "獨立模式自動試探安全控制項",
+            Self::Ja => "独立モードで安全なコントロールを自動試行",
+            Self::Ko => "독립 모드 안전 컨트롤 자동 탐색",
+            Self::En => "Auto-Probe Safe Controls (Independent)",
+        }
+    }
+
     pub fn tray_pause_reason(self) -> &'static str {
         match self {
             Self::ZhHans => "通过系统托盘暂停",
@@ -445,5 +465,12 @@ mod tests {
         assert!(loc
             .tray_emergency_stop("Ctrl+Alt+Shift+Esc")
             .contains("紧急停止"));
+        assert_eq!(loc.tray_animation_speed(), "光标演示速度");
+        assert_eq!(loc.tray_auto_probe_controls(), "独立模式自动试探安全控件");
+        assert_eq!(UiLocale::En.tray_animation_speed(), "Cursor Speed");
+        assert_eq!(
+            UiLocale::En.tray_auto_probe_controls(),
+            "Auto-Probe Safe Controls (Independent)"
+        );
     }
 }

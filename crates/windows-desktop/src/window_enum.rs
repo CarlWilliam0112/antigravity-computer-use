@@ -3,14 +3,16 @@
 
 use crate::dpi::{dpi_for_monitor, enumerate_monitors, init_per_monitor_dpi_v2};
 use acu_core::{
-    compute_occlusion, sanitize_untrusted_text, AcuError, ErrorCode, MonitorInfo, PhysicalRect,
-    WindowIdentity, WindowInfo, WindowOcclusion, STANDARD_DPI,
+    compute_occlusion, sanitize_untrusted_text, AcuError, ErrorCode, MonitorInfo, PhysicalPoint,
+    PhysicalRect, WindowIdentity, WindowInfo, WindowOcclusion, STANDARD_DPI,
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::size_of;
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -21,10 +23,12 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow,
+    GetLayeredWindowAttributes, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SendMessageTimeoutW, GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER, HTTRANSPARENT,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SMTO_ABORTIFHUNG, WM_NCHITTEST, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 #[inline]
@@ -332,13 +336,121 @@ pub(crate) fn get_window_class_name(hwnd: HWND) -> String {
     }
 }
 
-/// Returns `true` if `hwnd` is a click-through transparent layered overlay (such as our own AI overlay
-/// or GPU/IME HUD overlays).
+struct BrowserViewportSearch {
+    best_render_widget: Option<PhysicalRect>,
+    best_d3d_window: Option<PhysicalRect>,
+}
+
+/// Find the real Chromium/Edge render widget child (`Chrome_RenderWidgetHostHWND` or
+/// `Intermediate D3D Window` with a non-empty visible rect) via `EnumChildWindows` and
+/// return its exact `GetWindowRect` in physical screen coordinates.
+pub fn find_browser_viewport_bounds(hwnd: HWND) -> Option<PhysicalRect> {
+    if hwnd.0.is_null()
+        || unsafe { !IsWindow(Some(hwnd)).as_bool() }
+        || unsafe { IsIconic(hwnd).as_bool() }
+    {
+        return None;
+    }
+
+    let mut search = BrowserViewportSearch {
+        best_render_widget: None,
+        best_d3d_window: None,
+    };
+    let ptr = &mut search as *mut BrowserViewportSearch as isize;
+    let _ = unsafe { EnumChildWindows(Some(hwnd), Some(enum_browser_viewport_proc), LPARAM(ptr)) };
+
+    search.best_render_widget.or(search.best_d3d_window)
+}
+
+unsafe extern "system" fn enum_browser_viewport_proc(child: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(child).as_bool() {
+        return BOOL(1);
+    }
+
+    let cls = get_window_class_name(child);
+    let is_render_widget = cls == "Chrome_RenderWidgetHostHWND";
+    let is_d3d_window = !is_render_widget && cls == "Intermediate D3D Window";
+    if !is_render_widget && !is_d3d_window {
+        return BOOL(1);
+    }
+
+    let mut rect = RECT::default();
+    if GetWindowRect(child, &mut rect).is_ok() {
+        let phys = PhysicalRect::new(rect.left, rect.top, rect.right, rect.bottom);
+        if !phys.is_empty() {
+            let search = &mut *(lparam.0 as *mut BrowserViewportSearch);
+            let slot = if is_render_widget {
+                &mut search.best_render_widget
+            } else {
+                &mut search.best_d3d_window
+            };
+            let is_larger = match *slot {
+                Some(cur) => phys.area() > cur.area(),
+                None => true,
+            };
+            if is_larger {
+                *slot = Some(phys);
+            }
+        }
+    }
+
+    BOOL(1)
+}
+
+/// Returns `true` if `hwnd` is a click-through transparent layered overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT`).
 fn is_clickthrough_overlay_style(hwnd: HWND) -> bool {
     let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
     let has_layered = (ex & WS_EX_LAYERED.0) != 0;
     let has_transparent = (ex & WS_EX_TRANSPARENT.0) != 0;
     has_layered && has_transparent
+}
+
+/// Returns `true` if `hwnd` is a `WS_EX_LAYERED` window whose global alpha is nearly invisible (`alpha < 16`).
+fn is_nearly_invisible_layered(hwnd: HWND, ex_style: u32) -> bool {
+    if (ex_style & WS_EX_LAYERED.0) == 0 {
+        return false;
+    }
+    let mut alpha: u8 = 255;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    unsafe {
+        GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+            && (flags & LWA_ALPHA) != LAYERED_WINDOW_ATTRIBUTES_FLAGS(0)
+            && alpha < 16
+    }
+}
+
+/// Pack a screen-space `PhysicalPoint` (including negative secondary-monitor coordinates)
+/// into a Win32 `WM_NCHITTEST` `LPARAM` (`MAKELPARAM(x, y)`).
+#[inline]
+fn pack_nchittest_lparam(pt: PhysicalPoint) -> LPARAM {
+    let xy = ((pt.x as u16 as usize) | ((pt.y as u16 as usize) << 16)) as isize;
+    LPARAM(xy)
+}
+
+/// Probe whether a `WS_EX_LAYERED | WS_EX_TOPMOST` window (such as a GPU/game HUD overlay
+/// rendered via `UpdateLayeredWindow`) is genuinely click-through at `probe_point`.
+fn is_layered_topmost_clickthrough_at(
+    hwnd: HWND,
+    ex_style: u32,
+    probe_point: PhysicalPoint,
+) -> bool {
+    let is_layered_topmost = (ex_style & WS_EX_LAYERED.0) != 0 && (ex_style & WS_EX_TOPMOST.0) != 0;
+    if !is_layered_topmost {
+        return false;
+    }
+    let mut hit: usize = 0;
+    let res = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NCHITTEST,
+            WPARAM(0),
+            pack_nchittest_lparam(probe_point),
+            SMTO_ABORTIFHUNG,
+            40,
+            Some(&mut hit),
+        )
+    };
+    res.0 != 0 && hit == (HTTRANSPARENT as isize as usize)
 }
 
 /// Compute exact Z-order occlusion for `hwnd` by walking `GetWindow(GW_HWNDPREV)` above it.
@@ -351,12 +463,7 @@ pub(crate) fn compute_window_z_occlusion(
         return (WindowOcclusion::MinimizedOrCloaked, 1.0);
     }
 
-    let mut target_pid: u32 = 0;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
-    }
-    let is_foreground = unsafe { GetForegroundWindow() } == hwnd;
-
+    let target_center = target_bounds.center();
     let mut higher_rects = Vec::new();
     let mut cursor = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
     let mut guard_steps = 0usize;
@@ -368,15 +475,19 @@ pub(crate) fn compute_window_z_occlusion(
         guard_steps += 1;
 
         let raw = hwnd_to_u64(prev);
+        let ex = unsafe { GetWindowLongW(prev, GWL_EXSTYLE) as u32 };
+        let is_clickthrough_style = (ex & WS_EX_LAYERED.0) != 0 && (ex & WS_EX_TRANSPARENT.0) != 0;
+
         let skip = excluded_hwnds.contains(&raw)
             || unsafe { !IsWindowVisible(prev).as_bool() }
             || unsafe { IsIconic(prev).as_bool() }
             || is_window_cloaked(prev)
-            || is_clickthrough_overlay_style(prev);
+            || is_clickthrough_style
+            || is_nearly_invisible_layered(prev, ex);
 
         if !skip {
             let cls = get_window_class_name(prev);
-            // Ignore invisible shell/desktop/IME/GPU HUD helper windows that don't actually occlude user apps.
+            // Ignore Windows shell/desktop/IME helper windows that do not occlude user apps.
             let is_shell_helper = matches!(
                 cls.as_str(),
                 "Progman"
@@ -385,22 +496,31 @@ pub(crate) fn compute_window_z_occlusion(
                     | "Shell_SecondaryTrayWnd"
                     | "EdgeUiInputTopWndClass"
                     | "Shell_InputSwitchTopLevelWindow"
-                    | "CEF-OSC-WIDGET"
                     | "MSCTFIME UI"
                     | "IME"
             );
             if !is_shell_helper {
-                let mut prev_pid: u32 = 0;
-                unsafe {
-                    GetWindowThreadProcessId(prev, Some(&mut prev_pid));
-                }
                 if let Some(bounds) = get_extended_window_bounds(prev) {
-                    // Ignore tiny same-process owned popups/tooltips (e.g. browser sync bubbles).
-                    let is_own_minor_popup = target_pid != 0
-                        && prev_pid == target_pid
-                        && bounds.area() * 4 < target_bounds.area();
-                    if !bounds.is_empty() && !is_own_minor_popup {
-                        higher_rects.push(bounds);
+                    if let Some(overlap) = target_bounds.intersect(&bounds) {
+                        // (c) Owned minor popups/tooltips via real Win32 GW_OWNER ownership.
+                        let is_owned_minor_popup = unsafe { GetWindow(prev, GW_OWNER) }.ok()
+                            == Some(hwnd)
+                            && ((ex & WS_EX_TOOLWINDOW.0) != 0
+                                || bounds.area().saturating_mul(4) < target_bounds.area());
+
+                        // (d) For other WS_EX_LAYERED | WS_EX_TOPMOST windows (such as GPU/game
+                        // overlays using UpdateLayeredWindow), probe click-through via WM_NCHITTEST.
+                        let probe_pt = if bounds.contains(target_center) {
+                            target_center
+                        } else {
+                            overlap.center()
+                        };
+                        let is_clickthrough_topmost = !is_owned_minor_popup
+                            && is_layered_topmost_clickthrough_at(prev, ex, probe_pt);
+
+                        if !is_owned_minor_popup && !is_clickthrough_topmost {
+                            higher_rects.push(bounds);
+                        }
                     }
                 }
             }
@@ -409,13 +529,7 @@ pub(crate) fn compute_window_z_occlusion(
         cursor = unsafe { GetWindow(prev, GW_HWNDPREV) };
     }
 
-    let (occ, ratio) = compute_occlusion(target_bounds, &higher_rects);
-    // If this window is actively foreground and only grazed by a tiny (<8%) floating sliver,
-    // treat it as visible so the desktop AI cursor and cyan recognition box stay live on screen.
-    if is_foreground && occ == WindowOcclusion::PartiallyOccluded && ratio < 0.08 {
-        return (WindowOcclusion::Visible, ratio);
-    }
-    (occ, ratio)
+    compute_occlusion(target_bounds, &higher_rects)
 }
 
 fn resolve_monitor_and_dpi(
@@ -450,6 +564,11 @@ fn build_window_info(
     let is_minimized = unsafe { IsIconic(hwnd).as_bool() };
     let bounds = get_extended_window_bounds(hwnd).unwrap_or_default();
     let client_bounds = get_client_screen_bounds(hwnd, bounds);
+    let viewport_bounds = if is_minimized {
+        None
+    } else {
+        find_browser_viewport_bounds(hwnd)
+    };
     let (monitor_id, dpi) = resolve_monitor_and_dpi(hwnd, bounds, monitors);
     let (occlusion, occluded_ratio) = compute_window_z_occlusion(hwnd, bounds, excluded_hwnds);
 
@@ -461,6 +580,7 @@ fn build_window_info(
         app_version: None,
         bounds,
         client_bounds,
+        viewport_bounds,
         monitor_id,
         dpi,
         is_foreground: raw_hwnd == fg_hwnd,
@@ -565,7 +685,34 @@ mod tests {
             assert!(!w.process_name.is_empty());
             assert!(w.dpi >= 96);
             assert!((0.0..=1.0).contains(&w.occluded_ratio));
+            if let Some(vp) = w.viewport_bounds {
+                assert!(
+                    !vp.is_empty(),
+                    "viewport_bounds must be non-empty when Some"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn find_browser_viewport_bounds_handles_null_hwnd() {
+        assert_eq!(
+            find_browser_viewport_bounds(HWND(std::ptr::null_mut())),
+            None
+        );
+    }
+
+    #[test]
+    fn pack_nchittest_lparam_preserves_signed_negative_monitor_coords() {
+        let lp = pack_nchittest_lparam(PhysicalPoint::new(-500, -200));
+        let x = (lp.0 as u16) as i16 as i32;
+        let y = ((lp.0 >> 16) as u16) as i16 as i32;
+        assert_eq!((x, y), (-500, -200));
+
+        let lp2 = pack_nchittest_lparam(PhysicalPoint::new(1920, 1080));
+        let x2 = (lp2.0 as u16) as i16 as i32;
+        let y2 = ((lp2.0 >> 16) as u16) as i16 as i32;
+        assert_eq!((x2, y2), (1920, 1080));
     }
 
     #[test]

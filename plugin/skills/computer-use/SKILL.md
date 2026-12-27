@@ -20,10 +20,15 @@ and deterministically.
      user has explicitly authorized `"foreground_collaboration"` locally via the
      tray/control panel.
    - Independent mode uses only non-focus-stealing channels: Tier 1 Native App
-     API / authorized loopback browser CDP (`app_api_or_cdp`), or Tier 2
-     verified UIA patterns (`uia_pattern`: `set_value`, `invoke`, `select`,
-     `toggle`, `scroll`). It preserves the user's real mouse pointer, foreground
-     window, keyboard focus, and clipboard.
+     API / authorized loopback browser or Electron CDP (`app_api_or_cdp`), or
+     Tier 2 empirically verified UIA patterns (`uia_pattern`: `set_value`,
+     `invoke`, `select`, `toggle`, `scroll`) — optionally extended when the
+     user explicitly toggles **Safe Auto-Probe** in the System Tray (which runs
+     a single zero-hijack trial on eligible non-password, non-high-impact
+     controls and asks out-of-band local consent before persisting to
+     `allowlist.json`, permanently tainting on any focus leak). It preserves
+     the user's real mouse pointer, foreground window, keyboard focus, and
+     clipboard.
    - Mode boundaries and high-impact confirmations are strictly enforced by the
      Rust MCP server — never expect `requested_mode` or `high_impact_confirmed`
      tool parameters to bypass local user consent. (`"isolation"` is a future
@@ -61,7 +66,7 @@ and deterministically.
      the server's out-of-band local confirmation gate
      (`high_impact_confirmation_required` / `high_impact_denied`).
 
-## MCP Tool Reference (`antigravity-computer-use`)
+## MCP Tool Reference (`antigravity-computer-use` — 10 Tools)
 
 - `verify_image_pipeline({ seed? })`
   - Generates an in-memory 320x240 PNG with 3 randomized colored geometric
@@ -74,16 +79,34 @@ and deterministically.
     `data.windows`, `data.emergency_hotkey`, `data.emergency_hotkey_conflict`,
     and `data.available_ocr_languages`.
   - Each window includes `identity: { hwnd, pid, process_creation_time_100ns }`,
-    `title`, `process_name`, `bounds`, `dpi`, `is_foreground`, `is_minimized`,
-    `is_elevated`, `occlusion`, and `occluded_ratio`.
+    `title`, `process_name`, `bounds`, `viewport_bounds` (exact Chromium/Edge
+    `Chrome_RenderWidgetHostHWND` physical render viewport when present,
+    accounting for sidebars, docked DevTools, and browser zoom), `dpi`,
+    `is_foreground`, `is_minimized`, `is_elevated`, `occlusion`, and
+    `occluded_ratio`.
 - `start_session({ hwnd, pid, process_creation_time_100ns, requested_mode?, cdp_ws_url?, cdp_target_id?, show_cursor? })`
   - Pass the exact `hwnd`, `pid`, and `process_creation_time_100ns` from
     `list_windows` to prevent HWND/PID reuse races.
-  - For authorized browser automation, also pass loopback `cdp_ws_url`
-    (`ws://127.0.0.1:<port>/...`) and `cdp_target_id`.
+  - For authorized browser or Electron automation, also pass loopback
+    `cdp_ws_url` (`ws://127.0.0.1:<port>/...`) and `cdp_target_id`.
   - Returns `{ session_id, mode, effective_mode, status, target_window, cursor_visible, emergency_hotkey, capabilities, notice }`.
 - `launch_browser({ browser?, url?, profile_name? })`
-  - One-click launcher for an isolated Edge/Chrome instance bound to a free loopback CDP port (`127.0.0.1`) with an isolated temp profile (never touches personal browser data). Returns `{ browser, pid, port, window_identity, cdp_ws_url, cdp_target_id, page_url, page_title }` ready to pass straight into `start_session` for non-intrusive background DOM automation in Independent mode.
+  - One-click launcher for an isolated Edge/Chrome instance bound to a free
+    loopback CDP port (`127.0.0.1`) with an isolated temp profile (never
+    touches personal browser data). Returns `{ browser, pid, port, profile_dir, window_identity, window_title, cdp_ws_url, cdp_target_id, page_url, page_title, next_step_hint }`
+    ready to pass straight into `start_session` for non-intrusive background
+    DOM automation in Independent mode.
+- `launch_electron_app({ app_path, args?, profile_name? })`
+  - Launches an authorized local Electron desktop `.exe` application (such as
+    VS Code or other Electron apps) with an isolated temporary
+    `--user-data-dir` and a free loopback-only `127.0.0.1` CDP debugging port
+    (never touches personal app profiles; validates `app_path` points to an
+    existing `.exe`, rejects non-loopback `--remote-debugging-address`, and
+    blocks internal `chrome://` / `edge://` / `devtools://` targets while
+    supporting `file://`, `app://`, and local `http(s)://` targets).
+  - Returns `{ app_name, pid, port, profile_dir, window_identity, window_title, cdp_ws_url, cdp_target_id, page_url, page_title, next_step_hint }`
+    ready to pass straight into `start_session` for Independent-mode CDP
+    automation.
 - `observe({ session_id, scope?, include_screenshot?, include_som?, include_ocr?, ocr_language?, max_uia_depth?, max_image_width?, crop_rect? })`
   - `scope`: `"window"` | `"controls"` | `"visual"` | `"full"` (default `"full"`).
   - `include_screenshot` (alias `include_image`): returns overlay-excluded,
@@ -92,12 +115,19 @@ and deterministically.
   - `crop_rect`: optional virtual-desktop physical pixel rect (`{ left, top, right, bottom }`) for localized high-resolution zoom while preserving exact `ImageMapping` and mandatory password redaction.
   - Omit `ocr_language` to auto-select an installed Windows OCR pack.
   - Returns `UntrustedObservationEnvelope` with `data.state_id`,
-    `data.occlusion` (`visible` | `partially_occluded` | `fully_occluded` |
-    `minimized_or_cloaked`), `data.elements`, `data.ocr`, `data.frame_integrity`,
-    and `data.warnings`.
+    `data.target_window` (including `viewport_bounds` for Chromium/Electron
+    targets), `data.occlusion` (`visible` | `partially_occluded` |
+    `fully_occluded` | `minimized_or_cloaked`), `data.elements`, `data.ocr`,
+    `data.frame_integrity`, and `data.warnings`.
+  - **Debounced Resize Auto-Refresh:** When the user resizes the target window
+    mid-session, the server waits 300ms after resizing settles and
+    automatically refreshes window/element bounds in the background to minimize
+    spurious `stale_state` errors.
 - `point_at({ session_id, state_id?, target?, image_point?, label? })`
-  - Moves ONLY the visible cyan-blue AI virtual cursor (zero real OS input) to
-    preview a `target` (`ElementLocator`) or `image_point` (`{ x, y }`).
+  - Moves ONLY the visible cyan-blue AI virtual cursor (zero real OS input;
+    respects the user's System Tray cursor speed preset: Normal `260ms` or Demo
+    Slow `750ms`) to preview a `target` (`ElementLocator`) or `image_point`
+    (`{ x, y }`).
   - Returns `{ located, position, target_bbox, visibility, occlusion, isolation_preserved, matched_element_id, message }`.
 - `act({ session_id, state_id, action_id, target, action, intent?, verify?, label? })`
   - Executes **one atomic action** through the server's 7-step closed-loop

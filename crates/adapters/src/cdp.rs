@@ -6,7 +6,8 @@
 //!   specific authorized target page (`target_id`).
 //! - NEVER auto-attaches to arbitrary browser profiles, unlisted tabs, or remote hosts.
 //! - Refuses browser-internal / sensitive schemes (`chrome://`, `edge://`, `devtools://`,
-//!   `about:`, `file://`, `chrome-extension://`, `extension://`).
+//!   `about:`, `chrome-extension://`, `extension://`, `view-source:`) and arbitrary local `file://`
+//!   reads (only Electron HTML app documents, `app://`, `vscode-file://`, and `http(s)://` pages are allowed).
 //! - Password fields (`type="password"`) are NEVER read (`value_preview` is always `None`)
 //!   and NEVER automated (`ErrorCode::PasswordFieldBlocked`).
 //! - Executes DOM operations (`set_value`, `invoke`, `toggle`, `select`, `scroll`) in the
@@ -60,11 +61,26 @@ const FORBIDDEN_URL_PREFIXES: &[&str] = &[
     "chrome-extension://",
     "extension://",
     "about:",
-    "file://",
     "view-source:",
 ];
 
+fn is_allowed_electron_file_url(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("file://") else {
+        return false;
+    };
+    let path_only = rest.split(['?', '#']).next().unwrap_or("");
+    if path_only.is_empty() || path_only.contains("..") {
+        return false;
+    }
+    path_only.ends_with(".html") || path_only.ends_with(".htm") || path_only.ends_with(".xhtml")
+}
+
 /// Validate a target page URL against the forbidden-scheme policy.
+///
+/// Browser-internal schemes (`chrome://`, `edge://`, `devtools://`, extensions, `about:`,
+/// `view-source:`) and arbitrary `file://` reads (e.g. `.txt`, `.env`, directories) are always
+/// rejected. Electron desktop app pages (`app://`, `vscode-file://`, `http(s)://`, and local
+/// `file://.../*.html` / `.htm` / `.xhtml` entry documents) are allowed.
 pub fn validate_target_url(url: &str) -> Result<(), AcuError> {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -75,7 +91,16 @@ pub fn validate_target_url(url: &str) -> Result<(), AcuError> {
         return Err(AcuError::new(
             ErrorCode::CdpNotAuthorized,
             format!(
-                "CDP target URL '{}' uses a forbidden browser-internal or local file scheme.",
+                "CDP target URL '{}' uses a forbidden browser-internal scheme.",
+                trimmed
+            ),
+        ));
+    }
+    if lower.starts_with("file://") && !is_allowed_electron_file_url(&lower) {
+        return Err(AcuError::new(
+            ErrorCode::CdpNotAuthorized,
+            format!(
+                "CDP target URL '{}' uses a disallowed local file:// path (only Electron HTML app documents are allowed).",
                 trimmed
             ),
         ));
@@ -1210,22 +1235,40 @@ fn record_to_ui_element(idx: usize, rec: DomElementRecord, window: &WindowInfo) 
     } else {
         (window.dpi.max(96) as f64) / 96.0
     };
-    let (origin_x, origin_y) = match (rec.viewport_w, rec.viewport_h) {
-        (Some(vw), Some(vh)) if vw.is_finite() && vh.is_finite() && vw > 1.0 && vh > 1.0 => {
-            let vp_w_px = (vw * dpr).round() as i32;
-            let vp_h_px = (vh * dpr).round() as i32;
-            let ox =
-                window.client_bounds.left + ((window.client_bounds.width() - vp_w_px) / 2).max(0);
-            let oy = (window.client_bounds.bottom - vp_h_px).max(window.client_bounds.top);
-            (ox, oy)
+    let (origin_x, origin_y, scale_x, scale_y) = match window.viewport_bounds {
+        Some(vp) if !vp.is_empty() => {
+            let (sx, sy) = match (rec.viewport_w, rec.viewport_h) {
+                (Some(vw), Some(vh))
+                    if vw.is_finite() && vh.is_finite() && vw > 0.0 && vh > 0.0 =>
+                {
+                    (vp.width() as f64 / vw, vp.height() as f64 / vh)
+                }
+                _ => (dpr, dpr),
+            };
+            (vp.left, vp.top, sx, sy)
         }
-        _ => (window.client_bounds.left, window.client_bounds.top),
+        _ => {
+            let (ox, oy) = match (rec.viewport_w, rec.viewport_h) {
+                (Some(vw), Some(vh))
+                    if vw.is_finite() && vh.is_finite() && vw > 1.0 && vh > 1.0 =>
+                {
+                    let vp_w_px = (vw * dpr).round() as i32;
+                    let vp_h_px = (vh * dpr).round() as i32;
+                    let ox = window.client_bounds.left
+                        + ((window.client_bounds.width() - vp_w_px) / 2).max(0);
+                    let oy = (window.client_bounds.bottom - vp_h_px).max(window.client_bounds.top);
+                    (ox, oy)
+                }
+                _ => (window.client_bounds.left, window.client_bounds.top),
+            };
+            (ox, oy, dpr, dpr)
+        }
     };
     let bounds = PhysicalRect::new(
-        origin_x + (rec.rect.left * dpr).round() as i32,
-        origin_y + (rec.rect.top * dpr).round() as i32,
-        origin_x + (rec.rect.right * dpr).round() as i32,
-        origin_y + (rec.rect.bottom * dpr).round() as i32,
+        origin_x + (rec.rect.left * scale_x).round() as i32,
+        origin_y + (rec.rect.top * scale_y).round() as i32,
+        origin_x + (rec.rect.right * scale_x).round() as i32,
+        origin_y + (rec.rect.bottom * scale_y).round() as i32,
     );
     let role = map_dom_role(&rec.role, &rec.tag);
 
@@ -1458,6 +1501,229 @@ pub async fn launch_authorized_cdp_browser(
     })
 }
 
+fn validate_electron_app_path(app_path: &str) -> Result<(String, std::path::PathBuf), AcuError> {
+    let trimmed = app_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AcuError::new(
+            ErrorCode::CdpNotAuthorized,
+            "Electron app_path must be a non-empty path to an existing .exe file.",
+        ));
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    let is_exe = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return Err(AcuError::new(
+            ErrorCode::CdpNotAuthorized,
+            format!(
+                "Electron app_path '{}' must reference a .exe executable.",
+                trimmed
+            ),
+        ));
+    }
+    if !path.is_file() {
+        return Err(AcuError::new(
+            ErrorCode::CdpNotAuthorized,
+            format!(
+                "Electron executable '{}' does not exist or is not a file.",
+                trimmed
+            ),
+        ));
+    }
+    let app_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "electron".to_string());
+    Ok((app_name, path))
+}
+
+fn is_loopback_bind_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "127.0.0.1" || lower == "localhost"
+}
+
+fn sanitize_electron_extra_args(extra_args: &[String]) -> Result<Vec<String>, AcuError> {
+    let mut sanitized = Vec::with_capacity(extra_args.len());
+    let mut i = 0;
+    while i < extra_args.len() {
+        let raw = &extra_args[i];
+        if raw.contains('\0') {
+            return Err(AcuError::new(
+                ErrorCode::CdpNotAuthorized,
+                "Electron extra_args must not contain NUL bytes.",
+            ));
+        }
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let (flag_part, eq_val) = match lower.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (lower.as_str(), None),
+        };
+        if flag_part.starts_with('-') {
+            let key = flag_part.trim_start_matches('-');
+            if key == "remote-debugging-address" {
+                let addr_val = if let Some(v) = eq_val {
+                    i += 1;
+                    Some(v.to_string())
+                } else {
+                    let next = extra_args.get(i + 1).cloned();
+                    i += 2;
+                    next
+                };
+                match addr_val {
+                    Some(ref host) if is_loopback_bind_host(host) => {
+                        // Safe loopback bind; launcher already enforces --remote-debugging-address=127.0.0.1
+                        continue;
+                    }
+                    _ => {
+                        return Err(AcuError::new(
+                            ErrorCode::CdpNotAuthorized,
+                            format!(
+                                "Refusing non-loopback --remote-debugging-address argument '{raw}'; only 127.0.0.1 or localhost is allowed."
+                            ),
+                        ));
+                    }
+                }
+            }
+            if key == "remote-debugging-port" || key == "remote-debugging-pipe" {
+                return Err(AcuError::new(
+                    ErrorCode::CdpNotAuthorized,
+                    format!(
+                        "Refusing caller-supplied '{raw}'; loopback CDP debugging port is allocated automatically."
+                    ),
+                ));
+            }
+            if key == "user-data-dir" {
+                return Err(AcuError::new(
+                    ErrorCode::CdpNotAuthorized,
+                    format!(
+                        "Refusing caller-supplied '{raw}'; Electron apps are launched with an isolated temporary --user-data-dir."
+                    ),
+                ));
+            }
+        }
+        sanitized.push(raw.clone());
+        i += 1;
+    }
+    Ok(sanitized)
+}
+
+/// Launch a dedicated, isolated Electron desktop app bound strictly to `127.0.0.1:<ephemeral_port>`
+/// with an isolated temporary `--user-data-dir` under `%TEMP%`, poll loopback `/json/list` for up
+/// to 12 seconds for a debuggable `"page"` target (allowing Electron `file://` HTML, `app://`,
+/// `vscode-file://`, or `http(s)://` pages while still blocking browser-internal schemes), and
+/// return exact binding metadata for `start_session`.
+pub async fn launch_authorized_electron_app(
+    app_path: &str,
+    extra_args: &[String],
+    profile_name: Option<&str>,
+) -> Result<LaunchedBrowserInfo, AcuError> {
+    let (app_name, exe_path) = validate_electron_app_path(app_path)?;
+    let sanitized_args = sanitize_electron_extra_args(extra_args)?;
+    let port = allocate_free_loopback_port()?;
+
+    let sanitized_profile: String = profile_name
+        .unwrap_or("default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let profile_slug = if sanitized_profile.is_empty() {
+        "default".to_string()
+    } else {
+        sanitized_profile
+    };
+    let sanitized_app: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let app_slug = if sanitized_app.is_empty() {
+        "electron".to_string()
+    } else {
+        sanitized_app
+    };
+    let profile_dir =
+        std::env::temp_dir().join(format!("acu-electron-{app_slug}-{profile_slug}-{port}"));
+    std::fs::create_dir_all(&profile_dir).map_err(|e| {
+        AcuError::new(
+            ErrorCode::CdpConnectionFailed,
+            format!(
+                "Failed to create isolated Electron profile directory '{}': {e}",
+                profile_dir.display()
+            ),
+        )
+    })?;
+
+    let child = std::process::Command::new(&exe_path)
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg("--remote-debugging-address=127.0.0.1")
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .args(&sanitized_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            AcuError::new(
+                ErrorCode::CdpConnectionFailed,
+                format!(
+                    "Failed to launch Electron app '{app_name}' at '{}': {e}",
+                    exe_path.display()
+                ),
+            )
+        })?;
+    let pid = child.id();
+
+    // Poll loopback `/json/list` for up to 12s for an authorized debuggable Electron "page" target.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let mut matched_target: Option<CdpTargetInfo> = None;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(targets) = discover_loopback_targets(port).await {
+            let chosen = targets.into_iter().find(|t| {
+                t.target_type == "page"
+                    && !t.id.is_empty()
+                    && !t.url.trim().is_empty()
+                    && t.web_socket_debugger_url
+                        .as_deref()
+                        .is_some_and(|u| parse_loopback_ws_url(u).is_ok())
+                    && validate_target_url(&t.url).is_ok()
+            });
+            if let Some(t) = chosen {
+                matched_target = Some(t);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let target = matched_target.ok_or_else(|| {
+        AcuError::new(
+            ErrorCode::CdpConnectionFailed,
+            format!(
+                "Launched Electron app '{app_name}' (PID {pid}) on 127.0.0.1:{port}, but no debuggable CDP page target became ready within 12s."
+            ),
+        )
+    })?;
+
+    let cdp_ws_url = target.web_socket_debugger_url.unwrap_or_default();
+    Ok(LaunchedBrowserInfo {
+        browser: app_name,
+        executable_path: exe_path.display().to_string(),
+        pid,
+        port,
+        profile_dir: profile_dir.display().to_string(),
+        cdp_ws_url,
+        cdp_target_id: target.id,
+        page_url: target.url,
+        page_title: target.title,
+    })
+}
+
 #[async_trait]
 impl ActionAdapter for CdpAdapter {
     fn tier(&self) -> ActionTier {
@@ -1515,7 +1781,11 @@ impl ActionAdapter for CdpAdapter {
         Ok(found.map(|el| {
             let target_bbox = el.bounds;
             let target_point = if target_bbox.is_empty() {
-                PhysicalPoint::new(window.client_bounds.left, window.client_bounds.top)
+                let fallback = window
+                    .viewport_bounds
+                    .filter(|vp| !vp.is_empty())
+                    .unwrap_or(window.client_bounds);
+                PhysicalPoint::new(fallback.left, fallback.top)
             } else {
                 target_bbox.center()
             };
@@ -1573,6 +1843,7 @@ mod tests {
             app_version: Some("159.0".into()),
             bounds: PhysicalRect::new(100, 100, 1100, 900),
             client_bounds: PhysicalRect::new(100, 180, 1100, 900),
+            viewport_bounds: None,
             monitor_id: "mon_0".into(),
             dpi: 144,
             is_foreground: false,
@@ -1801,5 +2072,183 @@ mod tests {
         };
         let err = CdpClient::connect(binding).await.err().unwrap();
         assert_eq!(err.code(), ErrorCode::CdpNotAuthorized);
+    }
+
+    #[test]
+    fn record_to_ui_element_maps_exact_viewport_bounds_with_zoom_and_sidebar_offset() {
+        // Window has a left sidebar (+80px), top browser chrome (+100px), and right Edge sidebar / DevTools.
+        // Real Chrome_RenderWidgetHostHWND screen rect is 1125x750 starting at (180, 280).
+        let mut win = sample_window();
+        win.client_bounds = PhysicalRect::new(100, 180, 1500, 1080);
+        win.viewport_bounds = Some(PhysicalRect::new(180, 280, 1305, 1030));
+
+        // 150% Windows DPI + 125% browser page zoom => effective scale = 1.875
+        // (1125 / 600.0 == 1.875, 750 / 400.0 == 1.875). Deliberately pass a stale/different dpr=1.5
+        // to prove viewport_bounds / viewport_w|h is used rather than raw dpr.
+        let zoomed_in = DomElementRecord {
+            selector: "#submit".into(),
+            role: "button".into(),
+            name: "Submit".into(),
+            tag: "button".into(),
+            is_password: false,
+            enabled: true,
+            offscreen: false,
+            value_preview: None,
+            state_flags: vec![],
+            rect: DomRect {
+                left: 40.0,
+                top: 80.0,
+                right: 240.0,
+                bottom: 120.0,
+            },
+            dpr: 1.5,
+            viewport_w: Some(600.0),
+            viewport_h: Some(400.0),
+        };
+
+        let el = record_to_ui_element(0, zoomed_in, &win);
+        assert_eq!(
+            el.bounds,
+            PhysicalRect::new(
+                180 + (40.0 * 1.875_f64).round() as i32,
+                280 + (80.0 * 1.875_f64).round() as i32,
+                180 + (240.0 * 1.875_f64).round() as i32,
+                280 + (120.0 * 1.875_f64).round() as i32,
+            )
+        );
+        assert_eq!(el.bounds, PhysicalRect::new(255, 430, 630, 505));
+
+        // 80% zoomed-out page in a 1000x600 viewport (innerWidth=1250, innerHeight=750 => scale 0.8)
+        win.viewport_bounds = Some(PhysicalRect::new(220, 240, 1220, 840));
+        let zoomed_out = DomElementRecord {
+            selector: "#search".into(),
+            role: "textbox".into(),
+            name: "Search".into(),
+            tag: "input".into(),
+            is_password: false,
+            enabled: true,
+            offscreen: false,
+            value_preview: Some("query".into()),
+            state_flags: vec![],
+            rect: DomRect {
+                left: 100.0,
+                top: 50.0,
+                right: 350.0,
+                bottom: 100.0,
+            },
+            dpr: 1.0,
+            viewport_w: Some(1250.0),
+            viewport_h: Some(750.0),
+        };
+        let el_out = record_to_ui_element(1, zoomed_out, &win);
+        assert_eq!(el_out.bounds, PhysicalRect::new(300, 280, 500, 320));
+
+        // Fallback when viewport_bounds is None must continue using client_bounds
+        win.viewport_bounds = None;
+        let fallback_rec = DomElementRecord {
+            selector: "#fallback".into(),
+            role: "button".into(),
+            name: "Fallback".into(),
+            tag: "button".into(),
+            is_password: false,
+            enabled: true,
+            offscreen: false,
+            value_preview: None,
+            state_flags: vec![],
+            rect: DomRect {
+                left: 10.0,
+                top: 20.0,
+                right: 110.0,
+                bottom: 60.0,
+            },
+            dpr: 1.5,
+            viewport_w: None,
+            viewport_h: None,
+        };
+        let el_fb = record_to_ui_element(2, fallback_rec, &win);
+        assert_eq!(el_fb.bounds, PhysicalRect::new(115, 210, 265, 270));
+    }
+
+    #[test]
+    fn validate_target_url_supports_electron_pages_and_blocks_internal_or_arbitrary_files() {
+        // Allowed Electron & web page URLs
+        assert!(validate_target_url(
+            "file:///C:/Program%20Files/MyApp/resources/app.asar/index.html"
+        )
+        .is_ok());
+        assert!(validate_target_url("file:///C:/Apps/Demo/index.htm?view=main#top").is_ok());
+        assert!(validate_target_url("app://obsidian.md/index.html").is_ok());
+        assert!(validate_target_url(
+            "vscode-file://vscode-app/c:/Program%20Files/VSCode/workbench.html"
+        )
+        .is_ok());
+        assert!(validate_target_url("http://127.0.0.1:5173/dashboard").is_ok());
+        assert!(validate_target_url("https://app.example.com/").is_ok());
+
+        // Blocked browser-internal schemes and non-HTML / traversal file:// URLs
+        assert!(validate_target_url("chrome://settings").is_err());
+        assert!(validate_target_url("edge://flags").is_err());
+        assert!(validate_target_url("devtools://devtools/bundled/inspector.html").is_err());
+        assert!(validate_target_url("chrome-extension://abcdef/popup.html").is_err());
+        assert!(validate_target_url("extension://abcdef/popup.html").is_err());
+        assert!(validate_target_url("about:blank").is_err());
+        assert!(validate_target_url("view-source:https://example.com").is_err());
+        assert!(validate_target_url("file:///C:/Users/secret.txt").is_err());
+        assert!(validate_target_url("file:///C:/Users/Ray/.env").is_err());
+        assert!(validate_target_url("file:///C:/Apps/../Windows/index.html").is_err());
+    }
+
+    #[test]
+    fn electron_path_and_extra_args_validation() {
+        // Invalid paths
+        assert!(validate_electron_app_path("").is_err());
+        assert!(validate_electron_app_path(r"C:\nonexistent\definitely_missing_app.exe").is_err());
+        assert!(validate_electron_app_path(r"C:\Windows\System32\drivers\etc\hosts").is_err());
+        let temp_txt = std::env::temp_dir().join("acu_electron_not_exe_test.txt");
+        let _ = std::fs::write(&temp_txt, b"not an exe");
+        let non_exe_err = validate_electron_app_path(&temp_txt.display().to_string()).unwrap_err();
+        let _ = std::fs::remove_file(&temp_txt);
+        assert_eq!(non_exe_err.code(), ErrorCode::CdpNotAuthorized);
+
+        // Valid existing .exe (current test harness executable on Windows)
+        let current_exe = std::env::current_exe().unwrap();
+        let (stem, validated_path) =
+            validate_electron_app_path(&current_exe.display().to_string()).unwrap();
+        assert!(!stem.is_empty());
+        assert_eq!(validated_path, current_exe);
+
+        // Reject non-loopback --remote-debugging-address forms
+        for bad in [
+            vec!["--remote-debugging-address=0.0.0.0".to_string()],
+            vec!["--remote-debugging-address=192.168.1.10".to_string()],
+            vec!["--remote-debugging-address=::".to_string()],
+            vec!["--REMOTE-DEBUGGING-ADDRESS=0.0.0.0".to_string()],
+            vec!["-remote-debugging-address=0.0.0.0".to_string()],
+            vec![
+                "--remote-debugging-address".to_string(),
+                "0.0.0.0".to_string(),
+            ],
+            vec!["--remote-debugging-address".to_string()],
+            vec!["--remote-debugging-port=9222".to_string()],
+            vec!["--user-data-dir=C:\\Users\\Personal".to_string()],
+        ] {
+            let err = sanitize_electron_extra_args(&bad).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::CdpNotAuthorized,
+                "Expected CdpNotAuthorized for args {bad:?}"
+            );
+        }
+
+        // Allow safe flags and loopback --remote-debugging-address
+        let ok = sanitize_electron_extra_args(&[
+            "--disable-gpu".to_string(),
+            "--remote-debugging-address=127.0.0.1".to_string(),
+            "--remote-debugging-address".to_string(),
+            "localhost".to_string(),
+            "--new-window".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(ok, vec!["--disable-gpu", "--new-window"]);
     }
 }

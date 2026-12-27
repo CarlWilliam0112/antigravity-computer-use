@@ -82,6 +82,42 @@ impl CursorSizePreset {
     }
 }
 
+/// Customizable AI cursor motion & micro-animation speed preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationSpeedPreset {
+    #[default]
+    Normal,
+    Demo,
+}
+
+impl AnimationSpeedPreset {
+    pub fn animate_ms(&self) -> u32 {
+        match self {
+            Self::Normal => 260,
+            Self::Demo => 750,
+        }
+    }
+
+    pub fn ripple_scale(&self) -> f64 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Demo => 1.8,
+        }
+    }
+
+    pub fn display_name(self, locale: UiLocale) -> &'static str {
+        match (locale, self) {
+            (UiLocale::ZhHans, Self::Normal) => "正常 (260ms)",
+            (UiLocale::ZhHans, Self::Demo) => "演示慢速 (750ms)",
+            (UiLocale::ZhHant, Self::Normal) => "正常 (260ms)",
+            (UiLocale::ZhHant, Self::Demo) => "簡報慢速 (750ms)",
+            (_, Self::Normal) => "Normal (260ms)",
+            (_, Self::Demo) => "Demo Slow (750ms)",
+        }
+    }
+}
+
 /// Customizable Emergency Stop global hotkey presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,9 +155,13 @@ pub struct OverlaySettings {
     #[serde(default)]
     pub cursor_size: CursorSizePreset,
     #[serde(default)]
+    pub animation_speed: AnimationSpeedPreset,
+    #[serde(default)]
     pub emergency_hotkey: HotkeyPreset,
     #[serde(default = "default_true")]
     pub show_floating_bar: bool,
+    #[serde(default)]
+    pub auto_probe_controls: bool,
 }
 
 fn default_true() -> bool {
@@ -133,8 +173,10 @@ impl Default for OverlaySettings {
         Self {
             cursor_theme: CursorTheme::Cyan,
             cursor_size: CursorSizePreset::Standard,
+            animation_speed: AnimationSpeedPreset::Normal,
             emergency_hotkey: HotkeyPreset::CtrlAltShiftEsc,
             show_floating_bar: true,
+            auto_probe_controls: false,
         }
     }
 }
@@ -209,13 +251,46 @@ mod tests {
         let s = OverlaySettings {
             cursor_theme: CursorTheme::Violet,
             cursor_size: CursorSizePreset::Large,
+            animation_speed: AnimationSpeedPreset::Demo,
             emergency_hotkey: HotkeyPreset::AltShiftEsc,
             show_floating_bar: false,
+            auto_probe_controls: true,
         };
         let raw = serde_json::to_string(&s).unwrap();
         let parsed: OverlaySettings = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed, s);
         assert_eq!(parsed.cursor_size.multiplier(), 1.3);
+        assert_eq!(parsed.animation_speed.animate_ms(), 750);
+        assert!((parsed.animation_speed.ripple_scale() - 1.8).abs() < f64::EPSILON);
+        assert!(parsed.auto_probe_controls);
         assert_eq!(parsed.emergency_hotkey.label(), "Alt+Shift+Esc");
+    }
+
+    #[test]
+    fn animation_speed_preset_defaults_and_localization() {
+        let normal = AnimationSpeedPreset::default();
+        assert_eq!(normal, AnimationSpeedPreset::Normal);
+        assert_eq!(normal.animate_ms(), 260);
+        assert!((normal.ripple_scale() - 1.0).abs() < f64::EPSILON);
+        assert_eq!(normal.display_name(UiLocale::ZhHans), "正常 (260ms)");
+        assert_eq!(normal.display_name(UiLocale::ZhHant), "正常 (260ms)");
+        assert_eq!(normal.display_name(UiLocale::En), "Normal (260ms)");
+
+        let demo = AnimationSpeedPreset::Demo;
+        assert_eq!(demo.animate_ms(), 750);
+        assert!((demo.ripple_scale() - 1.8).abs() < f64::EPSILON);
+        assert_eq!(demo.display_name(UiLocale::ZhHans), "演示慢速 (750ms)");
+        assert_eq!(demo.display_name(UiLocale::ZhHant), "簡報慢速 (750ms)");
+        assert_eq!(demo.display_name(UiLocale::En), "Demo Slow (750ms)");
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_new_fields() {
+        let legacy = r#"{"cursor_theme":"emerald","cursor_size":"small","emergency_hotkey":"ctrl_shift_f12","show_floating_bar":true}"#;
+        let parsed: OverlaySettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.cursor_theme, CursorTheme::Emerald);
+        assert_eq!(parsed.cursor_size, CursorSizePreset::Small);
+        assert_eq!(parsed.animation_speed, AnimationSpeedPreset::Normal);
+        assert!(!parsed.auto_probe_controls);
     }
 }
