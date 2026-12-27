@@ -32,7 +32,7 @@ jobs:
         run: cargo build --release --workspace
 
       - name: Package Windows x64 Release ZIP & SHA256SUMS
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
@@ -40,7 +40,8 @@ jobs:
           $stage = Join-Path $PWD "dist\_ci_release_$tag"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item .\dist\antigravity-computer-use (Join-Path $stage 'antigravity-computer-use') -Recurse -Force
-          Copy-Item .\scripts\setup.ps1, .\scripts\一键配置.bat, .\scripts\一键卸载.bat, .\scripts\install-plugin.ps1, .\scripts\uninstall-plugin.ps1, .\target\release\acu-test-app.exe, .\README.md, .\LICENSE -Destination $stage -Force
+          Copy-Item .\scripts\setup.ps1, .\scripts\install-plugin.ps1, .\scripts\uninstall-plugin.ps1, .\target\release\acu-test-app.exe, .\README.md, .\LICENSE -Destination $stage -Force
+          Get-ChildItem -Path .\scripts -Filter '*.bat' | Copy-Item -Destination $stage -Force
           $zipName = "antigravity-computer-use-$tag-windows-x64.zip"
           $zipPath = Join-Path $PWD "dist\$zipName"
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
