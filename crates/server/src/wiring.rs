@@ -9,7 +9,7 @@ use acu_core::{
     ElementLocator, LocalControlEvent, LocatedTarget, OutcomeStatus, OverlayController, UiElement,
     WindowInfo,
 };
-use acu_overlay::OverlayManager;
+use acu_overlay::{OverlayConfig, OverlayManager};
 use acu_windows_desktop::WindowsDesktopBackend;
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -119,13 +119,23 @@ pub fn build_headless_engine(animate_ms: u32) -> Arc<ComputerUseEngine> {
 /// Build the live Windows 11 desktop engine wiring `acu-windows-desktop`, `acu-overlay`,
 /// and `acu-adapters` (Tier 1 CDP factory, Tier 2 UIA, Tier 3 Win32 native, Tier 4 Visual/Foreground).
 pub fn build_production_engine() -> anyhow::Result<Arc<ComputerUseEngine>> {
+    build_production_engine_with_overlay_config(OverlayConfig::default())
+}
+
+/// Build the live Windows 11 desktop engine with custom `OverlayConfig` (e.g. disabling system
+/// tray / global hotkey registration during `--self-test-desktop` so self-tests never conflict
+/// with an already-running MCP server).
+pub fn build_production_engine_with_overlay_config(
+    overlay_config: OverlayConfig,
+) -> anyhow::Result<Arc<ComputerUseEngine>> {
     if std::env::var("ACU_HEADLESS").as_deref() == Ok("1") {
         info!("ACU_HEADLESS=1 detected; starting in-memory headless engine");
         return Ok(build_headless_engine(0));
     }
 
     let desktop = Arc::new(WindowsDesktopBackend::new());
-    let overlay = Arc::new(OverlayManager::new().map_err(|e| anyhow::anyhow!("{e}"))?);
+    let overlay =
+        Arc::new(OverlayManager::with_config(overlay_config).map_err(|e| anyhow::anyhow!("{e}"))?);
 
     // Exclude all overlay & preview HWNDs from `list_windows`, occlusion math, and capture.
     let overlay_for_hwnds = Arc::clone(&overlay);

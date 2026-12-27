@@ -375,7 +375,7 @@ mod tests {
 
         let overlay = OverlayManager::with_config(OverlayConfig {
             enable_tray: false,
-            enable_hotkey: true,
+            enable_hotkey: false,
         })
         .expect("OverlayManager should initialize cleanly on interactive Windows desktop");
 

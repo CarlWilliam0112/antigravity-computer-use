@@ -47,30 +47,43 @@ if (-not (Test-Path -LiteralPath $installScript -PathType Leaf)) {
     throw (Msg "未找到安装脚本：$installScript" "install-plugin.ps1 not found at: $installScript")
 }
 
-# 2. Gracefully signal any running computer-use.exe via Win32 named event before falling back to Stop-Process
+# 2. Gracefully signal any running computer-use.exe via per-PID Win32 named event before falling back to Stop-Process
 Write-Host (Msg '[1/4] 检查并平滑停止正在运行的旧版插件服务...' '[1/4] Checking for running computer-use.exe instances...') -ForegroundColor Yellow
 $running = @(Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue)
 if ($running.Count -gt 0) {
+    $targetPids = @($running | ForEach-Object { $_.Id })
     $gracefulSignaled = $false
+    foreach ($procId in $targetPids) {
+        try {
+            [System.Threading.EventWaitHandle]$ev = $null
+            if ([System.Threading.EventWaitHandle]::TryOpenExisting("Local\AcuGracefulShutdown_$procId", [ref]$ev)) {
+                try {
+                    $null = $ev.Set()
+                    $gracefulSignaled = $true
+                } finally {
+                    if ($null -ne $ev) { $ev.Dispose() }
+                }
+            }
+        } catch {}
+    }
+    # Legacy fallback for any older binary using global Local\AcuGracefulShutdown
     try {
-        [System.Threading.EventWaitHandle]$ev = $null
-        if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\AcuGracefulShutdown', [ref]$ev)) {
+        [System.Threading.EventWaitHandle]$legacyEv = $null
+        if ([System.Threading.EventWaitHandle]::TryOpenExisting('Local\AcuGracefulShutdown', [ref]$legacyEv)) {
             try {
-                $null = $ev.Set()
+                $null = $legacyEv.Set()
                 $gracefulSignaled = $true
             } finally {
-                if ($null -ne $ev) { $ev.Dispose() }
+                if ($null -ne $legacyEv) { $legacyEv.Dispose() }
             }
         }
-    } catch {
-        $gracefulSignaled = $false
-    }
+    } catch {}
 
     if ($gracefulSignaled) {
-        Write-Host (Msg '      已触发平滑退出信号（Local\AcuGracefulShutdown），等待服务安全关闭...' '      Signaled Local\AcuGracefulShutdown; waiting up to 2500ms for clean exit...') -ForegroundColor Gray
+        Write-Host (Msg '      已触发按 PID 隔离的平滑退出信号，等待旧服务安全关闭...' '      Signaled per-PID graceful shutdown event; waiting up to 2500ms for clean exit...') -ForegroundColor Gray
         $deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
         while ([DateTime]::UtcNow -lt $deadline) {
-            $stillRunning = @(Get-Process -Name 'computer-use' -ErrorAction SilentlyContinue)
+            $stillRunning = @($targetPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
             if ($stillRunning.Count -eq 0) {
                 break
             }

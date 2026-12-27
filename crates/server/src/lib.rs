@@ -18,11 +18,12 @@ use crate::schemas::{
     StopSessionParams, WaitCondition, WaitForParams,
 };
 use crate::verify_image::generate_verification_challenge;
-use crate::wiring::{build_headless_engine, build_production_engine};
+use crate::wiring::{build_headless_engine, build_production_engine_with_overlay_config};
 use acu_core::{
     ActionKind, ControlMode, ElementLocator, ErrorCode, OutcomeStatus, UiRole,
     VerificationExpectation,
 };
+use acu_overlay::OverlayConfig;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -331,7 +332,10 @@ pub async fn run_desktop_self_test() -> anyhow::Result<()> {
         "Spawned acu-test-app.exe"
     );
 
-    let engine = build_production_engine()?;
+    let engine = build_production_engine_with_overlay_config(OverlayConfig {
+        enable_tray: false,
+        enable_hotkey: false,
+    })?;
     let _engine_guard = EngineShutdownGuard(std::sync::Arc::clone(&engine));
 
     // 1. Poll list_windows until the spawned acu-test-app.exe window is visible

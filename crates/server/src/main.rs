@@ -15,21 +15,33 @@ use rmcp::ServiceExt;
 use std::sync::Arc;
 use tracing::{error, info, warn};
 
-/// Spawn a lightweight background thread watching the named Win32 manual-reset event
-/// `Local\AcuGracefulShutdown`. When signaled by `setup.ps1` during upgrades (at any point,
+/// Spawn a lightweight background thread watching the per-PID named Win32 manual-reset event
+/// `Local\AcuGracefulShutdown_<PID>`. When signaled by `setup.ps1` during upgrades (at any point,
 /// whether waiting for MCP `initialize` or actively serving requests), it gracefully shuts down
 /// the overlay/engine (removing tray icon & hotkey cleanly) and exits with code 0.
+/// Per-PID naming eliminates any race where a freshly respawned server could inherit a stale
+/// signaled event from the exiting older process.
 fn spawn_graceful_shutdown_watcher(engine: Arc<ComputerUseEngine>) {
     #[cfg(windows)]
     {
-        use windows::core::w;
+        use windows::core::PCWSTR;
         use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+        use windows::Win32::System::Threading::{
+            CreateEventW, GetCurrentProcessId, WaitForSingleObject, INFINITE,
+        };
 
-        // SAFETY: Create or open a session-local named manual-reset Win32 event.
-        match unsafe { CreateEventW(None, true, false, w!("Local\\AcuGracefulShutdown")) } {
+        let pid = unsafe { GetCurrentProcessId() };
+        let event_name = format!("Local\\AcuGracefulShutdown_{pid}");
+        let wide_name: Vec<u16> = event_name
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+
+        // SAFETY: Create a per-PID session-local named manual-reset Win32 event.
+        match unsafe { CreateEventW(None, true, false, PCWSTR(wide_name.as_ptr())) } {
             Ok(handle) if !handle.is_invalid() => {
                 let raw_handle = handle.0 as usize;
+                let event_label = event_name.clone();
                 if let Err(err) = std::thread::Builder::new()
                     .name("acu-graceful-shutdown".to_string())
                     .spawn(move || {
@@ -41,7 +53,8 @@ fn spawn_graceful_shutdown_watcher(engine: Arc<ComputerUseEngine>) {
                         }
                         if wait_res == WAIT_OBJECT_0 {
                             info!(
-                                "Local\\AcuGracefulShutdown signaled; tearing down overlay & engine cleanly"
+                                event = %event_label,
+                                "Graceful shutdown event signaled; tearing down overlay & engine cleanly"
                             );
                             engine.shutdown();
                             info!("Graceful shutdown complete; exiting with code 0");
@@ -56,12 +69,13 @@ fn spawn_graceful_shutdown_watcher(engine: Arc<ComputerUseEngine>) {
                 }
             }
             Ok(_) => {
-                warn!("CreateEventW(Local\\AcuGracefulShutdown) returned invalid handle");
+                warn!(event = %event_name, "CreateEventW returned invalid handle");
             }
             Err(err) => {
                 warn!(
                     ?err,
-                    "CreateEventW(Local\\AcuGracefulShutdown) failed; graceful upgrade event disabled"
+                    event = %event_name,
+                    "CreateEventW failed; graceful upgrade event disabled"
                 );
             }
         }

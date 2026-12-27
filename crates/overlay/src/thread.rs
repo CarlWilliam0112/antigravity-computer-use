@@ -1059,8 +1059,12 @@ fn run_gui_thread(
     let tray = if config.enable_tray {
         let locale = UiLocale::system();
         let t = TrayController::install(host_hwnd, locale.tray_initial_tooltip());
-        if let Some(ref conflict) = hotkey_status.1 {
-            t.show_notification(locale.balloon_hotkey_conflict_title(), conflict, true);
+        // Only pop a Windows balloon notification if ALL hotkey candidates failed to register;
+        // when a fallback hotkey succeeded cleanly, keep it quiet (visible in tray menu & list_windows).
+        if !hotkey.is_registered() {
+            if let Some(ref conflict) = hotkey_status.1 {
+                t.show_notification(locale.balloon_hotkey_conflict_title(), conflict, true);
+            }
         }
         t
     } else {
